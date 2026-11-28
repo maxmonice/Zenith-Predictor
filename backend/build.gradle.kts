@@ -33,4 +33,11 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
-tasks.test { useJUnitPlatform() }
+// Load Mockito as a JVM agent: JDK 21+ warns on (and future JDKs block) self-attaching agents.
+val mockitoAgent = configurations.create("mockitoAgent")
+dependencies { mockitoAgent("org.mockito:mockito-core") { isTransitive = false } }
+
+tasks.test {
+    useJUnitPlatform()
+    jvmArgs("-javaagent:${mockitoAgent.asPath}")
+}
