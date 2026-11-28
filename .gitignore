@@ -1,0 +1,14 @@
+.env
+*.log
+
+# backend
+backend/.gradle/
+backend/build/
+backend/bin/
+.idea/
+*.iml
+.vscode/
+
+# frontend
+frontend/node_modules/
+frontend/dist/

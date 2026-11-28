@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-zenith}
+      POSTGRES_USER: ${DB_USER:-zenith}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"   # localhost only
+    volumes:
+      - zenith-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-zenith} -d ${DB_NAME:-zenith}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  zenith-pg:

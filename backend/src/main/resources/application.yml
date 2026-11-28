@@ -1,0 +1,30 @@
+spring:
+  application:
+    name: zenith
+  config:
+    # Reads the repo-root .env (shared with docker compose). Missing file is fine; real env vars win.
+    import: optional:file:../.env[.properties]
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:zenith}
+    username: ${DB_USER:zenith}
+    password: ${DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+server:
+  servlet:
+    session:
+      cookie:
+        same-site: strict
+        http-only: true
+
+zenith:
+  admin:
+    username: ${ZENITH_ADMIN_USERNAME:}
+    password: ${ZENITH_ADMIN_PASSWORD:}
