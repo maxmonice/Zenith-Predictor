@@ -86,6 +86,10 @@ function DocumentRow({ d }: { d: ResearchDocument }) {
           {d.publishedAtBasis === 'PROVIDER' ? `Published ${utcDateTime(d.publishedAt)}` : `No publish date · retrieved ${utcDateTime(d.retrievedAt)}`}
         </span>
         {d.sightings > 1 && <span>· listed in {d.sightings} feeds</span>}
+        {d.duplicateOf != null && <Badge tone="neutral" title={`Same text as document ${d.duplicateOf} from another publisher`}>Duplicate</Badge>}
+        {d.eventSources != null && d.eventSources > 1 && (
+          <Badge tone="good" title="Independent publishers covering this story">{d.eventSources} sources</Badge>
+        )}
       </div>
       <h2 className="mt-1 text-sm font-medium text-zinc-100">
         {href ? (
@@ -95,6 +99,7 @@ function DocumentRow({ d }: { d: ResearchDocument }) {
         )}
       </h2>
       {d.excerpt && <p className="mt-1 line-clamp-2 text-sm text-zinc-400">{d.excerpt}</p>}
+      <CoinChips coins={d.coins} />
       {d.textOrigin === 'NONE' && <p className="mt-1 text-xs text-zinc-500">Headline only (publisher content not stored).</p>}
     </li>
   )
@@ -107,6 +112,28 @@ function TermsBadge({ status, notes }: { status: TermsStatus; notes: string | nu
   if (status === 'CONDITIONAL') return <Badge tone="warning" title={t}>Needs declared contact</Badge>
   if (status === 'UNVERIFIED') return <Badge tone="warning" title={t}>Unverified: off by default</Badge>
   return <Badge tone="neutral" title={t}>Prohibited: never polled</Badge>
+}
+
+// Linked coins link to their page; ambiguous mentions are shown muted with a "?" and never count as coverage.
+function CoinChips({ coins }: { coins: ResearchDocument['coins'] }) {
+  if (coins.length === 0) return null
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1">
+      {coins.map((c) =>
+        c.status === 'LINKED' ? (
+          <a key={c.coinId} href={`#/coin/${c.coinId}`} title={`${c.method.toLowerCase()}${c.lowRelevance ? ', market wrap' : ''}`}
+            className={`rounded border border-zinc-700 px-1.5 py-0.5 text-[11px] ${c.lowRelevance ? 'text-zinc-500' : 'text-zinc-200'} hover:bg-zinc-800`}>
+            {c.symbol}
+          </a>
+        ) : (
+          <span key={c.coinId} title="Ambiguous mention (for example a ticker that is also an ordinary word): not linked"
+            className="rounded border border-dashed border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-500">
+            {c.symbol}?
+          </span>
+        ),
+      )}
+    </div>
+  )
 }
 
 function FeedHealth() {

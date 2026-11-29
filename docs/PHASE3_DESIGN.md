@@ -1,6 +1,6 @@
 # Phase 3 design: Research Intelligence Foundation
 
-Status: **approved with defaults on 2026-11-29.** M3.1 implemented (V8) and audited (V9): feeds, documents, sightings, canonical-URL dedup, polling, API, Intelligence list. The audit found that several default sources' terms forbid automated collection: terms are now enforced per source (`source.terms_status`; see README), so the §5 table's "Default" column is superseded. Every research read goes through the V10 `research_document` view, which excludes PROHIBITED sources; later stages must do the same. The 735 documents collected from them before the audit were deleted by V11 (approved 2026-11-29, guarded by exact counts, no copy kept). M3.2–M3.4 not started.
+Status: **approved with defaults on 2026-11-29.** M3.1 implemented (V8) and audited (V9): feeds, documents, sightings, canonical-URL dedup, polling, API, Intelligence list. The audit found that several default sources' terms forbid automated collection: terms are now enforced per source (`source.terms_status`; see README), so the §5 table's "Default" column is superseded. Every research read goes through the V10 `research_document` view, which excludes PROHIBITED sources; later stages must do the same. The 735 documents collected from them before the audit were deleted by V11 (approved 2026-11-29, guarded by exact counts, no copy kept). M3.2 implemented (V12): SimHash near-duplicates, coin matching, events, `/events` and coin News; see §6–7 notes. M3.3–M3.4 not started.
 
 **Decisions:** R1 local Ollama · R2 add jsoup · R3 proposed default feeds · R4 all optional sources off ·
 R5 keep feed-provided text indefinitely (personal use, small volume; lets spans be re-verified after re-extraction),
@@ -162,19 +162,22 @@ unverified is labelled as such in `/sources`, exactly like the market providers 
 
 ## 6. Deduplication and canonical source tracking
 
-1. **Canonical URL:**
-   - lowercase scheme and host, drop `www.`, the fragment and tracking parameters (`utm_*`, `fbclid`, `ref`, …)
+1. **Canonical URL** (as implemented after the M3.1 audit):
+   - lowercase scheme and host, drop `www.`, in-page fragments and tracking parameters (`utm_*`, `fbclid`, …)
    - sort the remaining query parameters and strip a trailing slash
-   - AMP paths map to their non-AMP URL
+   - AMP paths, `ref`/`amp` parameters and route fragments (`#/…`) are kept, since they can name distinct pages; links to a bare site root are rejected
    - A SHA-256 of the result is unique: the same URL from two feeds becomes one document plus two `document_sighting`s.
-2. **GUID:** a feed's GUID catches republished items whose URL changed.
+2. **GUID:** not used for deduplication yet (recorded on sightings only).
 3. **Near-duplicate:** a 64-bit SimHash of normalised title + first ~600 characters.
    - Hamming distance ≤ 3 within 72 h against documents from *other* publishers means syndication or a rewrite:
      `duplicate_of` = the earliest.
    - Rewrites that only cite a story (different text) are not duplicates; they go to step 4.
 4. **Events:**
-   - **Join rule:** a document joins an open event (last activity < 48 h) when they share at least one coin and
-     title-token Jaccard is ≥ 0.4 (stop-words removed), or when it links to the event's origin URL.
+   - **Join rule:** a document joins an open event (last activity < 48 h) when they share at least one LINKED coin and
+     title-token Jaccard with a member **from another publisher** is ≥ 0.4 (stop-words removed). Same-publisher titles
+     never merge (release v1.0 vs v1.1). Link-based joins ("cites the origin URL") are not implemented: feeds carry no
+     outbound links.
+   - Documents with no LINKED coin form no event, so coinless coverage of the same story is not merged (M3.2 limit).
    - `origin_document_id` is the earliest by `published_at` (provider time only; retrieved-time documents can't
      claim origin).
    - `independent_origin_count` counts distinct publishers excluding duplicates, documents that cite the origin

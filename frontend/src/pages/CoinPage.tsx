@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useCandles, useUniverse } from '../api/market'
+import { useCoinEvents } from '../api/research'
 import { Badge } from '../components/Badge'
 import { CandleChart } from '../components/CandleChart'
 import { amount, candlesStale, daysAgo, isStale, price, usdCompact, utcDateTime } from '../format'
@@ -46,6 +47,8 @@ export function CoinPage({ coinId }: { coinId: number }) {
         ))}
       </dl>
 
+      <CoinNews coinId={coinId} />
+
       <section aria-labelledby="chart-heading">
         <div className="mb-3 flex flex-wrap items-center gap-3">
           <h2 id="chart-heading" className="text-sm font-medium text-zinc-300">Daily candles</h2>
@@ -85,5 +88,52 @@ export function CoinPage({ coinId }: { coinId: number }) {
         )}
       </section>
     </div>
+  )
+}
+
+// Feed-supplied URLs are untrusted: only http(s) becomes a link.
+const safeHref = (url: string) => (/^https?:\/\//i.test(url) ? url : undefined)
+
+/** Stories about this coin (deduplicated into events). No coverage means no stored news, not neutral news. */
+function CoinNews({ coinId }: { coinId: number }) {
+  const events = useCoinEvents(coinId, daysAgo(30))
+  return (
+    <section aria-labelledby="news-heading">
+      <div className="mb-2 flex items-baseline gap-2">
+        <h2 id="news-heading" className="text-sm font-medium text-zinc-300">News</h2>
+        <span className="text-xs text-zinc-500">Last 30 days · one row per story, however many feeds carried it</span>
+      </div>
+      {events.isError && <p role="alert" className="text-sm text-red-400">News could not be loaded.</p>}
+      {events.data && events.data.length === 0 && (
+        <p className="rounded-lg border border-zinc-800 bg-zinc-900 p-4 text-sm text-zinc-400">
+          No coverage in the feeds Zenith reads. That means no stored news, not neutral news.
+        </p>
+      )}
+      {events.data && events.data.length > 0 && (
+        <ul className="divide-y divide-zinc-800 rounded-lg border border-zinc-800">
+          {events.data.map((e) => {
+            const href = safeHref(e.originUrl)
+            return (
+              <li key={e.id} className="px-4 py-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                  <span className="font-medium text-zinc-300">{e.originSource}</span>
+                  <span>{utcDateTime(e.firstSeenAt)}</span>
+                  {e.status === 'CONFIRMED' ? (
+                    <Badge tone="good" title="Two or more independent publishers, a regulator, or the project's own feed">Confirmed</Badge>
+                  ) : (
+                    <Badge tone="neutral" title="One publisher so far">Unconfirmed</Badge>
+                  )}
+                  {e.independentOrigins > 1 && <span>· {e.independentOrigins} independent sources</span>}
+                  {e.documents > 1 && <span>· {e.documents} articles</span>}
+                </div>
+                <div className="mt-0.5 text-sm text-zinc-100">
+                  {href ? <a href={href} target="_blank" rel="noopener noreferrer" className="hover:underline">{e.title}</a> : e.title}
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
   )
 }

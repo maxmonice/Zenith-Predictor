@@ -124,6 +124,9 @@ class FeedParserTest {
         assertThat(FeedParser.date("Sun, 29 Nov 2026 00:28:59 EST")).isEqualTo(Instant.parse("2026-11-29T05:28:59Z"));
         assertThat(FeedParser.date("Sun, 29 Nov 2026 05:28 +0000")).isEqualTo(Instant.parse("2026-11-29T05:28:00Z"));
         assertThat(FeedParser.date("2026-11-29T05:28:59.123+00:00")).isEqualTo(Instant.parse("2026-11-29T05:28:59.123Z"));
+        // A wrong weekday (4 Dec 2025 was a Thursday) does not discard the date.
+        assertThat(FeedParser.date("Fri, 04 Dec 2025 01:00:00 GMT")).isEqualTo(Instant.parse("2025-12-04T01:00:00Z"));
+        assertThat(FeedParser.date("Friday, 04 Dec 2025 01:00:00 +0000")).isEqualTo(Instant.parse("2025-12-04T01:00:00Z"));
         assertThat(FeedParser.date("yesterday")).isNull();
         assertThat(FeedParser.date(null)).isNull();
     }

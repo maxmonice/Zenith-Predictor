@@ -1,5 +1,6 @@
 package com.zenith.api;
 
+import com.zenith.research.ResearchAnalysis;
 import com.zenith.research.ResearchService;
 import com.zenith.research.ResearchService.PollReport;
 import com.zenith.research.ResearchStore;
@@ -32,12 +33,14 @@ class ResearchController {
     private static final Set<String> TYPES = Set.of("NEWS", "RESEARCH", "CREATOR", "COMMUNITY", "OFFICIAL", "REGULATOR");
 
     private final ResearchService research;
+    private final ResearchAnalysis analysis;
     private final ResearchStore store;
     private final JdbcClient db;
     private final Clock clock;
 
-    ResearchController(ResearchService research, ResearchStore store, JdbcClient db, Clock clock) {
+    ResearchController(ResearchService research, ResearchAnalysis analysis, ResearchStore store, JdbcClient db, Clock clock) {
         this.research = research;
+        this.analysis = analysis;
         this.store = store;
         this.db = db;
         this.clock = clock;
@@ -52,14 +55,50 @@ class ResearchController {
         return store.sources().stream().map(s -> new SourceWithFeeds(s, feeds.stream().filter(f -> f.sourceId() == s.id()).toList())).toList();
     }
 
-    /** Newest first. {@code from} defaults to 7 days ago; at most 500 rows. */
+    /** Newest first. {@code from} defaults to 7 days ago; at most 500 rows. {@code coinId}: documents LINKED to that coin. */
     @GetMapping("/documents")
     List<DocumentView> documents(@RequestParam(required = false) String sourceType, @RequestParam(required = false) Long sourceId,
+                                 @RequestParam(required = false) Long coinId,
                                  @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                  @RequestParam(required = false) String q, @RequestParam(defaultValue = "100") int limit) {
         if (sourceType != null && !TYPES.contains(sourceType)) throw new IllegalArgumentException("Unknown source type " + sourceType);
-        Instant since = from != null ? from.atStartOfDay(ZoneOffset.UTC).toInstant() : clock.instant().minus(Duration.ofDays(7));
-        return store.documents(sourceType, sourceId, since, q, Math.clamp(limit, 1, 500));
+        return store.documents(sourceType, sourceId, coinId, since(from), q, Math.clamp(limit, 1, 500));
+    }
+
+    /** One document with its feed sightings and coin links, each with the matched text and its offset. */
+    @GetMapping("/documents/{id}")
+    ResponseEntity<ResearchStore.DocumentDetail> document(@PathVariable long id) {
+        return ResponseEntity.of(store.document(id));
+    }
+
+    /** Events (one story across publishers), latest activity first. {@code coinId}: events about that coin. */
+    @GetMapping("/events")
+    List<ResearchStore.EventView> events(@RequestParam(required = false) Long coinId,
+                                         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+                                         @RequestParam(defaultValue = "50") int limit) {
+        return store.events(coinId, since(from), Math.clamp(limit, 1, 200));
+    }
+
+    @GetMapping("/events/{id}")
+    ResponseEntity<ResearchStore.EventDetail> event(@PathVariable long id) {
+        return ResponseEntity.of(store.event(id));
+    }
+
+    /** Runs the analysis pass now (deduplication, coin links, events; database only). */
+    @PostMapping("/analyze")
+    ResearchAnalysis.Report analyze() {
+        return analysis.process();
+    }
+
+    /** Re-analyses every document with the current aliases and members (after a universe change); events are kept. */
+    @PostMapping("/reanalyze")
+    ResearchAnalysis.Report reanalyze() {
+        analysis.requestReanalysis();
+        return analysis.process();
+    }
+
+    private Instant since(LocalDate from) {
+        return from != null ? from.atStartOfDay(ZoneOffset.UTC).toInstant() : clock.instant().minus(Duration.ofDays(7));
     }
 
     /** {@code documents} counts usable documents; {@code quarantined} those held back because their source's terms prohibit collection. */
@@ -75,10 +114,12 @@ class ResearchController {
             (int) feeds.stream().filter(f -> f.enabled() && f.consecutiveFailures() > 0).count(), runs);
     }
 
-    /** Polls every enabled feed now (the scheduler polls only due feeds). */
+    /** Polls every enabled feed now (the scheduler polls only due feeds), then analyses what arrived. */
     @PostMapping("/poll")
     PollReport poll() {
-        return research.poll(true);
+        PollReport r = research.poll(true);
+        if (analysis.pending()) analysis.process();
+        return r;
     }
 
     record NewFeed(String source, String kind, String url, Long coinId, Integer pollMinutes) {}

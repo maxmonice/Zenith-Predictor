@@ -21,6 +21,33 @@ export interface ResearchDocument {
   textOrigin: 'FEED' | 'NONE'
   sightings: number
   termsNotes: string | null
+  duplicateOf: number | null
+  eventId: number | null
+  eventSources: number | null
+  coins: CoinRef[]
+}
+
+export interface CoinRef {
+  coinId: number
+  symbol: string
+  status: 'LINKED' | 'AMBIGUOUS'
+  method: string
+  inTitle: boolean
+  lowRelevance: boolean
+}
+
+export interface ResearchEvent {
+  id: number
+  title: string
+  status: 'UNCONFIRMED' | 'CONFIRMED' | 'CONFLICTING'
+  independentOrigins: number
+  documents: number
+  firstSeenAt: string
+  lastSeenAt: string
+  originDocumentId: number
+  originSource: string
+  originUrl: string
+  coins: string[]
 }
 
 export interface Feed {
@@ -63,6 +90,13 @@ export function useDocuments(filters: { sourceType: SourceType | ''; q: string }
     queryKey: ['research-documents', filters],
     queryFn: () => apiGet<ResearchDocument[]>(`/api/research/documents?${params}`),
     placeholderData: (previous) => previous,
+  })
+}
+
+export function useCoinEvents(coinId: number, from: string) {
+  return useQuery({
+    queryKey: ['coin-events', coinId, from],
+    queryFn: () => apiGet<ResearchEvent[]>(`/api/research/events?coinId=${coinId}&from=${from}&limit=50`),
   })
 }
 

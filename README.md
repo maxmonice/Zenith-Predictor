@@ -62,6 +62,8 @@ Zenith reads public RSS/Atom feeds (news, official project feeds, SEC press rele
 - Every research read uses the `research_document` view, which excludes PROHIBITED sources, so any such content is **quarantined** (`GET /api/research/status` reports the count). The 735 documents collected before the terms check were deleted by migration V11 (approved 2026-11-29; no copy kept); the source and feed records remain, disabled.
 
 - `GET /api/research/documents?sourceType=&q=&from=YYYY-MM-DD&limit=`: newest first (default: last 7 days).
+- `GET /api/research/events?coinId=&from=` and `/events/{id}`: one row per story across publishers, with independent-source count and status (CONFIRMED: two or more publishers, a regulator, or the project's own feed). `GET /api/research/documents?coinId=` returns only documents LINKED to the coin; `/documents/{id}` shows each coin link with the matched text and offset.
+- `POST /api/research/analyze` / `POST /api/research/reanalyze`: run the deduplication and coin-matching pass now (it also runs after each poll and in the scheduler; database only). Re-analysis applies alias or universe changes; existing event memberships are kept. Ambiguous mentions (a ticker that is also a word, like LINK or DOGE) are never counted as coverage.
 - `GET /api/research/sources`: sources with terms notes and content policy, and their feeds with health.
 - `GET /api/research/status`: document count, failing feeds, last poll runs.
 - `POST /api/research/poll`: poll every enabled feed now. The scheduler polls due feeds (default every 30 minutes; official and SEC feeds every 6 hours) unless `ZENITH_INGESTION_PAUSED=true`. Polls use conditional GET; a failing feed backs off (interval doubles per failure, up to 24 hours).

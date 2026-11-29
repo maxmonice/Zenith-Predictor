@@ -174,7 +174,7 @@ class ResearchMigrationTest {
             retainedBefore = one(s, RETAINED);
         }
 
-        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(flyway("11").migrate().migrationsExecuted).isEqualTo(1);
 
         try (Connection c = connect(); Statement s = c.createStatement()) {
             assertThat(one(s, "select count(*) from document d join source s on s.id = d.source_id where s.terms_status = 'PROHIBITED'")).isEqualTo("0");

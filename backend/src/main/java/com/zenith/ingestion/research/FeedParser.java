@@ -175,10 +175,14 @@ public final class FeedParser {
     static Instant date(String s) {
         if (blank(s)) return null;
         String v = s.trim();
+        // The weekday is redundant and feeds sometimes get it wrong; a wrong weekday must not discard a valid date.
+        String noWeekday = v.replaceFirst("^[A-Za-z]{3,9},\\s*", "");
         for (DateTimeFormatter fmt : List.of(DateTimeFormatter.RFC_1123_DATE_TIME, RFC822_NAMED_ZONE, RFC822_NO_WEEKDAY)) {
-            try {
-                return ZonedDateTime.parse(v, fmt).toInstant();
-            } catch (DateTimeParseException ignored) { }
+            for (String candidate : List.of(v, noWeekday)) {
+                try {
+                    return ZonedDateTime.parse(candidate, fmt).toInstant();
+                } catch (DateTimeParseException ignored) { }
+            }
         }
         try {
             return OffsetDateTime.parse(v).toInstant();
