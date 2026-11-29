@@ -30,10 +30,12 @@ zenith:
     initial-delay: PT1M
     interval: PT5M
   ingestion:
-    # true (default): scheduled discovery/snapshot/enrichment make no provider calls; stored data, API reads and
+    # true (default): scheduled discovery/snapshot/enrichment/candles make no provider calls; stored data, API reads and
     # queued enrichment are untouched. Set ZENITH_INGESTION_PAUSED=false to let the scheduler spend CoinPaprika quota.
     # Manual POST /api/universe/* endpoints still run when called explicitly.
     paused: ${ZENITH_INGESTION_PAUSED:true}
+  candles:
+    backfill-days: ${ZENITH_CANDLE_BACKFILL_DAYS:365}   # history per new exchange mapping; raising it backfills the older days once
   coingecko:
     base-url: https://api.coingecko.com/api/v3
     api-key: ${COINGECKO_API_KEY:}

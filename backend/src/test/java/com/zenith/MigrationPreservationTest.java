@@ -37,7 +37,7 @@ class MigrationPreservationTest {
             s.execute("insert into job_run (job_name, started_at, status) values ('universe-rebuild', now(), 'SUCCEEDED')");
         }
 
-        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(3); // V4 + V5 + V6
+        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(4); // V4 + V5 + V6 + V7
 
         try (Connection c = connect(); Statement s = c.createStatement()) {
             assertThat(one(s, "select count(*) from app_user")).isEqualTo("1");
@@ -78,7 +78,7 @@ class MigrationPreservationTest {
                 + "'DERIVED', 'DERIVED_MAX_SUPPLY', 'UNAVAILABLE', 'timeout')");
         }
 
-        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(flyway("6").migrate().migrationsExecuted).isEqualTo(1);
 
         try (Connection c = connect(); Statement s = c.createStatement()) {
             assertThat(one(s, "select string_agg(id || ':' || status || ':' || coalesce((superseded_at at time zone 'UTC')::text, '-'), ',' order by id) from universe_cycle"))

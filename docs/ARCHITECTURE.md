@@ -1,6 +1,6 @@
 # Zenith Predictor — Crypto Intelligence Architecture
 
-Status: Phase 1 approved 2026-11-28; keyless provider revision approved 2026-11-29 (§2.1, §4). Phase 2: M2.1 done. M2.2 staged ingestion implemented and tested (V4–V6); initial universe populated and verified live on 2026-11-29 (29 members, §2.1.1).
+Status: Phase 1 approved 2026-11-28; keyless provider revision approved 2026-11-29 (§2.1, §4). Phase 2: M2.1 done. M2.2 staged ingestion implemented and tested (V4–V6); initial universe populated and verified live on 2026-11-29 (29 members, §2.1.1). M2.3 candle ingestion implemented (V7, §2.1.2).
 Scope: one investor, personal, non-commercial use. Cryptocurrency only — no stocks, ETFs or forex anywhere in the system.
 
 > Zenith Predictor is a research tool, not licensed financial advice. It is designed to say "insufficient evidence" and "no attractive opportunities" often, and to measure its own accuracy publicly to its user.
@@ -101,6 +101,17 @@ The free CoinPaprika plan allows about 60 requests/hour per IP, so the universe 
 **Price-data status:** `priceDataStatus` in `GET /api/universe` is `AVAILABLE` when a member has an ACTIVE verified Coinbase/Binance mapping, else `UNAVAILABLE`. It is separate from eligibility: a verified member can have no price data, and later resolution (M2.3) can change it without touching membership. No mapping is ever invented.
 
 **Provenance:** each snapshot keeps `circulating_supply_basis` (`REPORTED`/`DERIVED`), `fdv_basis`, `derivation` and `derived_at`; a row without a basis is stored as unknown (null), never as `REPORTED`. Cross-check annotations keep `cross_check_source_id` and `cross_check_at` (V6; earlier rows backfilled only where the note names CoinLore).
+
+### 2.1.2 Daily candles (M2.3, V7)
+
+- **Series:** every ACTIVE Coinbase/Binance mapping of a current member is a series (both exchanges when both are mapped). The first exchange in `zenith.providers.candles` with data is the coin's primary series for reads.
+- **Backfill:** a new mapping fetches `zenith.candles.backfill-days` (default 365) once; `coin_provider_ref.candles_from` records how far back it was requested, so a market listed later is not re-requested for older days. Raising the setting fetches only the missing older range.
+- **Daily job:** once per UTC day after 00:45 from the scheduler tick (respects the pause switch), fetching only days after the last stored one. A run with failed series is retried after an hour; other series are unaffected.
+- **Validation:** only complete UTC days are stored; rows with missing fields, non-positive prices, negative volume or high/low not bounding open/close are rejected, never repaired. Stored days are never overwritten.
+- **Cross-source check:** when both exchanges have a day and their closes differ by more than 2%, both candles become `DISAGREEMENT`.
+- **Units:** prices and `volume_usd` (base volume × close) are in the market's `quote_asset` (USD or USDT), not converted. Provenance per row: `source_id`, `market_id`, `open_time`, `candle_kind = VENUE`, `retrieved_at`.
+- **Cost:** Coinbase 300 days/request, Binance 1,000 days/request: the 365-day backfill for ~30 coins is under 100 requests, then about 1 request per series per day. No CoinPaprika quota is used.
+- **No price data:** members without a mapping (e.g. GRAM, XMR) have no candles and `priceDataStatus = UNAVAILABLE`; nothing is substituted.
 
 ### 2.2 Tokenomics & on-chain
 
@@ -582,7 +593,7 @@ Each phase ends with your approval before the next begins.
 
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
-| D1 | Daily OHLC history source — **superseded 2026-11-29: Binance primary, Coinbase fallback (§2.1)** | (a) CoinGecko Demo only: 365 days, true daily OHLC only for last ~30 days; (b) + Coinbase/Kraken public candles: free, multi-year true OHLC, single venue; (c) CoinGecko paid ~$35/mo: full history + `/ohlc/range` | **(b)** now; (c) only if exchange candles prove insufficient |
+| D1 | Daily OHLC history source — **superseded 2026-11-29: Coinbase primary, Binance fallback, order configurable (§2.1)** | (a) CoinGecko Demo only: 365 days, true daily OHLC only for last ~30 days; (b) + Coinbase/Kraken public candles: free, multi-year true OHLC, single venue; (c) CoinGecko paid ~$35/mo: full history + `/ohlc/range` | **(b)** now; (c) only if exchange candles prove insufficient |
 | D2 | Token-unlock data | (a) Curated manually from official docs with LLM-assisted *proposals* you confirm; (b) DefiLlama Pro / Tokenomist ~$250–300/mo | **(a)** for a 30-coin universe |
 | D3 | On-chain sources for Phase 4 | DefiLlama (free), CryptoQuant Basic (free, verify terms), Coin Metrics Community (free, non-commercial) | Approve all three; no paid on-chain until the ledger shows on-chain factors add value |
 | D4 | Universe rule | Top 30 by mcap after filters in §7 | Approve, or change N / volume floor |

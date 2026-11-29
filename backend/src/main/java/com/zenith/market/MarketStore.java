@@ -380,7 +380,7 @@ public class MarketStore {
                                 BigDecimal maxSupply, String circulatingSupplyBasis, String fdvBasis, String derivation,
                                 OffsetDateTime derivedAt, OffsetDateTime providerUpdatedAt, OffsetDateTime retrievedAt, String source,
                                 String crossCheckStatus, String crossCheckNote, String crossCheckSource, OffsetDateTime crossCheckAt,
-                                List<String> candleSources, PriceDataStatus priceDataStatus) {}
+                                List<String> candleSources, PriceDataStatus priceDataStatus, LocalDate lastCandleDay) {}
 
     /**
      * Whether candles can be fetched for a member: an ACTIVE verified exchange mapping exists. Independent of
@@ -398,6 +398,7 @@ public class MarketStore {
                    s.circulating_supply, s.total_supply, s.max_supply, s.circulating_supply_basis, s.fdv_basis, s.derivation,
                    s.provider_updated_at, s.retrieved_at, src.name, s.cross_check_status, s.cross_check_note,
                    s.derived_at, xsrc.name as cross_check_source, s.cross_check_at,
+                   (select max(dc.day) from daily_candle dc where dc.coin_id = c.id) as last_candle_day,
                    coalesce((select array_agg(cat.name order by cat.name) from coin_category cc
                              join category cat on cat.id = cc.category_id where cc.coin_id = c.id), '{}') as categories,
                    coalesce((select array_agg(x.provider || ':' || x.external_id || ' (' || x.quote_asset || ')' order by x.provider)
@@ -424,7 +425,8 @@ public class MarketStore {
                     rs.getObject("derived_at", OffsetDateTime.class),
                     rs.getObject(20, OffsetDateTime.class), rs.getObject(21, OffsetDateTime.class), rs.getString(22),
                     rs.getString(23), rs.getString(24), rs.getString("cross_check_source"), rs.getObject("cross_check_at", OffsetDateTime.class),
-                    candleSources, candleSources.isEmpty() ? PriceDataStatus.UNAVAILABLE : PriceDataStatus.AVAILABLE);
+                    candleSources, candleSources.isEmpty() ? PriceDataStatus.UNAVAILABLE : PriceDataStatus.AVAILABLE,
+                    rs.getObject("last_candle_day", LocalDate.class));
             }).list();
     }
 

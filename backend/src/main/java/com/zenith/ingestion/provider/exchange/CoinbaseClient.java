@@ -12,7 +12,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 /**
@@ -55,19 +54,20 @@ public class CoinbaseClient implements CandleProvider {
 
     @Override
     public List<DailyCandle> dailyCandles(Market market, LocalDate from, LocalDate to) {
-        // shortcut: one request (≤300 days); paginate when the M2.3 backfill needs longer ranges.
-        if (ChronoUnit.DAYS.between(from, to) + 1 > MAX_CANDLES) throw new IllegalArgumentException("range exceeds " + MAX_CANDLES + " days");
-        JsonNode rows = http.get(JsonNode.class, "/products/{id}/candles?granularity=86400&start={a}&end={b}",
-            market.marketId(), from.atStartOfDay(ZoneOffset.UTC).toInstant(), to.atStartOfDay(ZoneOffset.UTC).toInstant());
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        List<DailyCandle> out = new ArrayList<>();
-        for (JsonNode r : rows) {
-            // [time, low, high, open, close, volume]
-            LocalDate day = LocalDate.ofInstant(Instant.ofEpochSecond(r.get(0).asLong()), ZoneOffset.UTC);
-            out.add(new DailyCandle(day, dec(r, 3), dec(r, 2), dec(r, 1), dec(r, 4), dec(r, 5), day.isBefore(today)));
+        Map<LocalDate, DailyCandle> out = new TreeMap<>();
+        for (LocalDate a = from; !a.isAfter(to); a = a.plusDays(MAX_CANDLES)) {
+            LocalDate b = a.plusDays(MAX_CANDLES - 1).isAfter(to) ? to : a.plusDays(MAX_CANDLES - 1);
+            JsonNode rows = http.get(JsonNode.class, "/products/{id}/candles?granularity=86400&start={a}&end={b}",
+                market.marketId(), a.atStartOfDay(ZoneOffset.UTC).toInstant(), b.atStartOfDay(ZoneOffset.UTC).toInstant());
+            for (JsonNode r : rows) {
+                // [time, low, high, open, close, volume]
+                LocalDate day = LocalDate.ofInstant(Instant.ofEpochSecond(r.get(0).asLong()), ZoneOffset.UTC);
+                if (day.isBefore(from) || day.isAfter(to)) continue;
+                out.put(day, new DailyCandle(day, dec(r, 3), dec(r, 2), dec(r, 1), dec(r, 4), dec(r, 5), day.isBefore(today)));
+            }
         }
-        out.sort(Comparator.comparing(DailyCandle::day));
-        return out;
+        return new ArrayList<>(out.values());
     }
 
     private static BigDecimal dec(JsonNode r, int i) {

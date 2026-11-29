@@ -15,7 +15,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.client.ExpectedCount.times;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -120,9 +119,41 @@ class ExchangeClientsTest {
     }
 
     @Test
-    void rangesBeyondOneRequestAreRefusedUntilPaginationExists() {
-        var coinbase = new CoinbaseClient(RestClient.builder(), "https://cb.test", Duration.ZERO);
-        assertThatThrownBy(() -> coinbase.dailyCandles(new Market("BTC-USD", "BTC", "USD"),
-            LocalDate.of(2024, 1, 1), LocalDate.of(2025, 1, 1))).isInstanceOf(IllegalArgumentException.class);
+    void coinbaseLongRangesArePagedInBlocksOf300Days() {
+        RestClient.Builder b = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(b).build();
+        var coinbase = new CoinbaseClient(b, "https://cb.test", Duration.ZERO);
+        // 2024-01-01..2024-10-27 is 301 days: 300 in the first request, 1 in the second.
+        server.expect(requestTo("https://cb.test/products/BTC-USD/candles?granularity=86400"
+                + "&start=2024-01-01T00%3A00%3A00Z&end=2024-10-26T00%3A00%3A00Z"))
+            .andRespond(withSuccess("[[1729900800,1,3,2,2.5,10],[1704067200,1,3,2,2.5,10]]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://cb.test/products/BTC-USD/candles?granularity=86400"
+                + "&start=2024-10-27T00%3A00%3A00Z&end=2024-10-27T00%3A00%3A00Z"))
+            .andRespond(withSuccess("[[1729987200,1,3,2,2.5,10]]", MediaType.APPLICATION_JSON));
+
+        List<DailyCandle> c = coinbase.dailyCandles(new Market("BTC-USD", "BTC", "USD"), LocalDate.of(2024, 1, 1), LocalDate.of(2024, 10, 27));
+
+        server.verify();
+        assertThat(c).extracting(DailyCandle::day)
+            .containsExactly(LocalDate.of(2024, 1, 1), LocalDate.of(2024, 10, 26), LocalDate.of(2024, 10, 27));
+    }
+
+    @Test
+    void binanceLongRangesArePagedInBlocksOf1000Days() {
+        RestClient.Builder b = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(b).build();
+        var binance = new BinanceClient(b, "https://bn.test", Duration.ZERO);
+        // 2020-01-01..2022-09-27 is 1001 days.
+        server.expect(requestTo("https://bn.test/api/v3/klines?symbol=BTCUSDT&interval=1d"
+                + "&startTime=1577836800000&endTime=1664236799999&limit=1000"))
+            .andRespond(withSuccess("[[1577836800000,\"1\",\"2\",\"1\",\"1.5\",\"5\",1577923199999]]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://bn.test/api/v3/klines?symbol=BTCUSDT&interval=1d"
+                + "&startTime=1664236800000&endTime=1664323199999&limit=1000"))
+            .andRespond(withSuccess("[[1664236800000,\"1\",\"2\",\"1\",\"1.5\",\"5\",1664323199999]]", MediaType.APPLICATION_JSON));
+
+        List<DailyCandle> c = binance.dailyCandles(new Market("BTCUSDT", "BTC", "USDT"), LocalDate.of(2020, 1, 1), LocalDate.of(2022, 9, 27));
+
+        server.verify();
+        assertThat(c).extracting(DailyCandle::day).containsExactly(LocalDate.of(2020, 1, 1), LocalDate.of(2022, 9, 27));
     }
 }

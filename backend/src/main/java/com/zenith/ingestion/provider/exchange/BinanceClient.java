@@ -11,7 +11,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
-import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 /**
@@ -53,20 +52,21 @@ public class BinanceClient implements CandleProvider {
 
     @Override
     public List<DailyCandle> dailyCandles(Market market, LocalDate from, LocalDate to) {
-        // shortcut: one request (≤1000 days); paginate when the M2.3 backfill needs longer ranges.
-        if (ChronoUnit.DAYS.between(from, to) + 1 > MAX_KLINES) throw new IllegalArgumentException("range exceeds " + MAX_KLINES + " days");
-        long start = from.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
-        long end = to.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1;
-        JsonNode klines = http.get(JsonNode.class, "/api/v3/klines?symbol={s}&interval=1d&startTime={a}&endTime={b}&limit={n}",
-            market.marketId(), start, end, MAX_KLINES);
         long now = Instant.now().toEpochMilli();
-        List<DailyCandle> out = new ArrayList<>();
-        for (JsonNode k : klines) {
-            // [openTime, open, high, low, close, volume, closeTime, ...]; prices are strings
-            out.add(new DailyCandle(LocalDate.ofInstant(Instant.ofEpochMilli(k.get(0).asLong()), ZoneOffset.UTC),
-                dec(k, 1), dec(k, 2), dec(k, 3), dec(k, 4), dec(k, 5), k.get(6).asLong() < now));
+        Map<LocalDate, DailyCandle> out = new TreeMap<>();
+        for (LocalDate a = from; !a.isAfter(to); a = a.plusDays(MAX_KLINES)) {
+            LocalDate b = a.plusDays(MAX_KLINES - 1).isAfter(to) ? to : a.plusDays(MAX_KLINES - 1);
+            long start = a.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+            long end = b.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() - 1;
+            JsonNode klines = http.get(JsonNode.class, "/api/v3/klines?symbol={s}&interval=1d&startTime={a}&endTime={b}&limit={n}",
+                market.marketId(), start, end, MAX_KLINES);
+            for (JsonNode k : klines) {
+                // [openTime, open, high, low, close, volume, closeTime, ...]; prices are strings
+                LocalDate day = LocalDate.ofInstant(Instant.ofEpochMilli(k.get(0).asLong()), ZoneOffset.UTC);
+                out.put(day, new DailyCandle(day, dec(k, 1), dec(k, 2), dec(k, 3), dec(k, 4), dec(k, 5), k.get(6).asLong() < now));
+            }
         }
-        return out;
+        return new ArrayList<>(out.values());
     }
 
     // Parsed from text: JsonNode.decimalValue() silently returns 0 for string nodes.

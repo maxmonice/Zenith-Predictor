@@ -1,6 +1,8 @@
 package com.zenith.api;
 
 import com.zenith.ingestion.provider.ProviderUnavailableException;
+import com.zenith.market.CandleService;
+import com.zenith.market.CandleStore;
 import com.zenith.market.MarketStore;
 import com.zenith.market.MarketStore.UniverseEntry;
 import com.zenith.market.UniverseService;
@@ -8,11 +10,13 @@ import com.zenith.market.UniverseService.DiscoveryReport;
 import com.zenith.market.UniverseService.EnrichmentReport;
 import com.zenith.market.UniverseService.EnrichmentStatus;
 import com.zenith.market.UniverseService.SnapshotReport;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestClientException;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -21,9 +25,11 @@ import java.util.Map;
 class UniverseController {
 
     private final UniverseService universe;
+    private final CandleService candles;
 
-    UniverseController(UniverseService universe) {
+    UniverseController(UniverseService universe, CandleService candles) {
         this.universe = universe;
+        this.candles = candles;
     }
 
     /** Current members with latest snapshot, derivation basis, verification and cross-check annotation. */
@@ -54,6 +60,19 @@ class UniverseController {
     @GetMapping("/identity-reviews")
     List<MarketStore.Review> identityReviews() {
         return universe.identityReviews();
+    }
+
+    /** Fetches missing complete daily candles for all members now (exchanges only, no aggregator quota). */
+    @PostMapping("/candles")
+    CandleService.Report ingestCandles() {
+        return candles.ingest();
+    }
+
+    /** A coin's daily candles, oldest first: the highest-priority source with data unless {@code source} names one. */
+    @GetMapping("/{coinId}/candles")
+    List<CandleStore.CandleView> candles(@PathVariable long coinId, @RequestParam(required = false) String source,
+                                         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from) {
+        return candles.candles(coinId, source, from);
     }
 
     @PostMapping("/snapshot")
