@@ -1,0 +1,180 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "claims",
+    "sentiment",
+    "ambiguous_coins"
+  ],
+  "properties": {
+    "claims": {
+      "type": "array",
+      "maxItems": 15,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "type",
+          "category",
+          "coins",
+          "attributed_to",
+          "time_reference",
+          "evidence",
+          "model_confidence"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "FACT",
+              "ANNOUNCEMENT",
+              "ESTIMATE",
+              "FORECAST",
+              "OPINION"
+            ]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "DEVELOPMENT",
+              "CATALYST",
+              "RISK",
+              "REGULATORY",
+              "SECURITY_INCIDENT",
+              "MARKET_MOVE",
+              "ADOPTION",
+              "OTHER"
+            ]
+          },
+          "coins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "attributed_to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "time_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "model_confidence": {
+            "type": "string",
+            "enum": [
+              "HIGH",
+              "MEDIUM",
+              "LOW"
+            ]
+          }
+        }
+      }
+    },
+    "sentiment": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "coin",
+          "article_tone",
+          "tone_evidence",
+          "market_sentiment_reported",
+          "market_evidence",
+          "implication",
+          "implication_evidence"
+        ],
+        "properties": {
+          "coin": {
+            "type": "string"
+          },
+          "article_tone": {
+            "type": "string",
+            "enum": [
+              "POSITIVE",
+              "NEGATIVE",
+              "NEUTRAL",
+              "MIXED"
+            ]
+          },
+          "tone_evidence": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "market_sentiment_reported": {
+            "type": "string",
+            "enum": [
+              "BULLISH",
+              "BEARISH",
+              "MIXED",
+              "NONE_REPORTED"
+            ]
+          },
+          "market_evidence": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 600
+          },
+          "implication": {
+            "type": "string",
+            "enum": [
+              "POSITIVE",
+              "NEGATIVE",
+              "NEUTRAL",
+              "UNCLEAR"
+            ]
+          },
+          "implication_evidence": {
+            "type": "string",
+            "maxLength": 600
+          }
+        }
+      }
+    },
+    "ambiguous_coins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "coin",
+          "decision",
+          "evidence"
+        ],
+        "properties": {
+          "coin": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "CONFIRM",
+              "REJECT",
+              "UNSURE"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "maxLength": 600
+          }
+        }
+      }
+    }
+  }
+}

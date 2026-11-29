@@ -13,20 +13,20 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * The versioned prompt (resources/prompts/extraction-v1.txt), its JSON schema, and how a document is split and
+ * The versioned prompt (resources/prompts/extraction-v2.txt; v1 kept for history), its JSON schema, and how a document is split and
  * presented. The document is placed in a delimited block marked as untrusted; the marker is derived from the
  * document's own hash, so the prompt is identical for identical input (reproducible at temperature 0) and a document
  * cannot know the marker that would close its block.
  */
 public final class ExtractionPrompt {
 
-    public static final String VERSION = "extraction-v1";
-    public static final String SCHEMA_VERSION = "1";
+    public static final String VERSION = "extraction-v2";
+    public static final String SCHEMA_VERSION = "2";
     static final int CHUNK_CHARS = 6000;
     static final int CHUNK_OVERLAP = 300;
 
-    public static final String SYSTEM = resource("prompts/extraction-v1.txt");
-    public static final String SCHEMA = resource("prompts/extraction-schema-v1.json");
+    public static final String SYSTEM = resource("prompts/extraction-v2.txt");
+    public static final String SCHEMA = resource("prompts/extraction-schema-v2.json");
     /** Identifies the exact instructions + schema + user-message layout below. */
     public static final String SHA256 = UrlCanonicalizer.sha256(SYSTEM + "\n" + SCHEMA + "\nuser-layout-1");
 
@@ -38,11 +38,21 @@ public final class ExtractionPrompt {
         }
     }
 
-    /** The text in pieces of at most {@value #CHUNK_CHARS} characters, overlapping by {@value #CHUNK_OVERLAP}, cut at a sentence end when possible. */
-    static List<String> chunks(String text) {
-        List<String> out = new ArrayList<>();
+    /** One piece of the text and where it sits in the original: {@code text = original.substring(start, end)}. */
+    public record Chunk(int index, int start, int end, String text) {
+        public ExtractionValidator.ChunkRef ref() {
+            return new ExtractionValidator.ChunkRef(index, start, end);
+        }
+    }
+
+    /**
+     * The text in pieces of at most {@value #CHUNK_CHARS} characters, each overlapping the previous by
+     * {@value #CHUNK_OVERLAP}, cut at a sentence end when possible. Deterministic for a given text.
+     */
+    static List<Chunk> chunks(String text) {
+        List<Chunk> out = new ArrayList<>();
         if (text == null || text.isBlank()) {
-            out.add("");
+            out.add(new Chunk(0, 0, text == null ? 0 : text.length(), text == null ? "" : text));
             return out;
         }
         int start = 0;
@@ -52,7 +62,7 @@ public final class ExtractionPrompt {
                 int sentence = text.lastIndexOf(". ", end);
                 if (sentence > start + CHUNK_CHARS / 2) end = sentence + 1;
             }
-            out.add(text.substring(start, end));
+            out.add(new Chunk(out.size(), start, end, text.substring(start, end)));
             if (end >= text.length()) break;
             start = Math.max(end - CHUNK_OVERLAP, start + 1);
         }

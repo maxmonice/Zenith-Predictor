@@ -10,7 +10,9 @@ import com.zenith.llm.LlmClient.ModelInfo;
 import com.zenith.llm.LlmUnavailableException;
 import com.zenith.market.UniverseService;
 import com.zenith.research.ResearchAnalysis;
+import com.zenith.research.extraction.ExtractionPrompt.Chunk;
 import com.zenith.research.extraction.ExtractionPrompt.DocumentInput;
+import com.zenith.research.extraction.ExtractionStore.ChunkResult;
 import com.zenith.research.extraction.ExtractionStore.RunRecord;
 import com.zenith.research.extraction.ExtractionValidator.*;
 import org.slf4j.Logger;
@@ -26,14 +28,19 @@ import java.util.*;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * M3.3 extraction (docs/PHASE3_DESIGN.md §8.1): due documents are sent to the configured model in chunks, each answer is
- * checked by {@link ExtractionValidator}, and the run is stored with everything needed to reproduce it.
- * <ul>
- *   <li>A run with an unusable answer (invalid JSON, or more than half its items rejected) is retried once; a second
- *       failure marks the document FAILED with backoff (15 min doubling, up to 24 h).</li>
- *   <li>An unreachable model stops the batch without marking anything; the work waits.</li>
- *   <li>Results are written in one transaction after re-checking the quarantine; runs are never updated.</li>
- * </ul>
+ * M3.3 extraction (docs/PHASE3_DESIGN.md §8.1, M3.3a.1). Due documents are sent to the configured model chunk by chunk,
+ * each answer is checked by {@link ExtractionValidator} against the chunk the model saw, and the run is stored with
+ * everything needed to reproduce it.
+ *
+ * <p><b>Chunk processing is all-or-nothing.</b> If any chunk's call fails or its answer is not usable JSON, the attempt
+ * is unusable and nothing from the other chunks is kept; each chunk's outcome is recorded in {@code chunk_results}.
+ * Individual items rejected by the validator do not make a run partial: a run whose chunks all answered is OK, with its
+ * rejections listed, unless more than half of all items were rejected (then the answer is unusable). An unusable
+ * attempt is retried once; a second failure is recorded as FAILED with backoff (15 min doubling, up to 24 h). New runs
+ * are therefore OK, INVALID or FAILED; PARTIAL is reserved for a future policy that keeps successful chunks (and labels
+ * validator-v1 runs).
+ *
+ * <p>Promotion to the document's active run is decided and written by {@link ExtractionStore#save} in one transaction.
  */
 @Service
 public class ExtractionService {
@@ -42,6 +49,7 @@ public class ExtractionService {
     static final Duration BASE_BACKOFF = Duration.ofMinutes(15);
     static final Duration MAX_BACKOFF = Duration.ofHours(24);
     static final double MAX_REJECTED_SHARE = 0.5;
+    static final int MAX_ATTEMPTS = 2;
 
     private static final Logger log = LoggerFactory.getLogger(ExtractionService.class);
 
@@ -66,16 +74,16 @@ public class ExtractionService {
         this.options = Map.of("temperature", temperature, "seed", seed, "num_ctx", numCtx);
     }
 
-    public record DocumentOutcome(long documentId, String outcome, Long runId, int claims, int sentiments, int rejected) {}
+    public record DocumentOutcome(long documentId, String outcome, Long runId, boolean promoted, int claims, int sentiments, int rejected) {}
 
     public record Report(int documents, int done, int failed, int skipped, String stoppedBecause, List<DocumentOutcome> outcomes) {}
 
-    /** Extracts up to {@code limit} due documents. */
+    /** Extracts up to {@code limit} due documents (never-extracted ones, and failed ones whose retry time has passed). */
     public Report process(int limit) {
         return exclusively(() -> run(store.due(ResearchAnalysis.VERSION, clock.instant(), limit)));
     }
 
-    /** Re-extracts one document now with the current prompt, schema and model, whatever its state (it must be readable). */
+    /** Re-extracts one document now with the current prompt, schema and model. The previous active run stays unless the new one is OK. */
     public Report extract(long documentId) {
         return exclusively(() -> run(List.of(documentId)));
     }
@@ -115,63 +123,71 @@ public class ExtractionService {
 
     private DocumentOutcome extractOne(long documentId) {
         Optional<DocumentInput> maybe = store.input(documentId);
-        if (maybe.isEmpty()) return new DocumentOutcome(documentId, "NOT_READABLE", null, 0, 0, 0);
+        if (maybe.isEmpty()) return new DocumentOutcome(documentId, "NOT_READABLE", null, false, 0, 0, 0);
         DocumentInput doc = maybe.get();
         List<Candidate> candidates = store.candidates(documentId);
         ModelInfo model = llm.model(); // unavailable: stop before anything is recorded
 
         for (int attempt = 1; ; attempt++) {
-            Attempt a = attempt(doc, candidates, model);
-            boolean usable = a.error == null && a.schemaValid && !tooManyRejected(a);
-            boolean last = attempt >= 2 || a.error != null;
-            String status = usable ? (a.rejected.stream().anyMatch(ExtractionService::countsAsRejection) ? "PARTIAL" : "OK")
-                : last ? "FAILED" : "INVALID";
+            Attempt a = attempt(doc, candidates);
+            boolean usable = a.error == null && a.allChunksAnswered && !tooManyRejected(a);
+            boolean last = attempt >= MAX_ATTEMPTS || a.error != null;
+            String status = usable ? "OK" : last ? "FAILED" : "INVALID";
             Instant next = usable || !last ? null : nextAttempt(documentId);
             RunRecord record = new RunRecord(documentId, attempt, status, model.name(), model.digest(), model.quantization(),
-                model.runtimeVersion(), options, doc.sha256(), a.chunks, a.promptTokens, a.outputTokens, a.loadMs, a.promptMs, a.evalMs,
-                a.totalMs, a.raw, a.rejected, a.decisions, a.error, a.startedAt, clock.instant(), a.claims, a.sentiments);
-            Optional<Long> runId = tx.execute(s -> store.save(record, usable, next));
-            if (runId == null || runId.isEmpty()) return new DocumentOutcome(documentId, "QUARANTINED", null, 0, 0, 0);
-            if (usable) return new DocumentOutcome(documentId, "DONE", runId.get(), a.claims.size(), a.sentiments.size(), a.rejected.size());
+                model.runtimeVersion(), options, doc.sha256(), a.chunks.size(), a.chunks, a.promptTokens, a.outputTokens, a.loadMs,
+                a.promptMs, a.evalMs, a.totalMs, a.raw, a.rejected, a.decisions, a.error, a.startedAt, clock.instant(), a.claims,
+                a.sentiments);
+            ExtractionStore.Saved saved = tx.execute(s -> store.save(record, next));
+            if (saved == null || saved.runId() == null) return new DocumentOutcome(documentId, "QUARANTINED", null, false, 0, 0, 0);
+            if (usable) {
+                return new DocumentOutcome(documentId, "DONE", saved.runId(), saved.promoted(), a.claims.size(), a.sentiments.size(),
+                    (int) a.rejected.stream().filter(ExtractionService::countsAsRejection).count());
+            }
             if (last) {
                 log.warn("Extraction of document {} failed: {}", documentId, a.error != null ? a.error : "answer unusable twice");
-                return new DocumentOutcome(documentId, "FAILED", runId.get(), 0, 0, a.rejected.size());
+                return new DocumentOutcome(documentId, "FAILED", saved.runId(), false, 0, 0, a.rejected.size());
             }
         }
     }
 
-    /** One model answer per chunk, validated against the whole document and merged. */
+    /** All chunks of one attempt, validated against the chunk each answer came from, merged deterministically. */
     private static final class Attempt {
         final List<Object> raw = new ArrayList<>();
         final List<Rejection> rejected = new ArrayList<>();
         final List<Claim> claims = new ArrayList<>();
         final List<Sentiment> sentiments = new ArrayList<>();
         final List<Decision> decisions = new ArrayList<>();
-        boolean schemaValid = true;
-        int items, chunks;
+        final List<ChunkResult> chunks = new ArrayList<>();
+        boolean allChunksAnswered = true;
+        int items;
         Integer promptTokens, outputTokens;
         Long loadMs, promptMs, evalMs, totalMs;
         String error;
         Instant startedAt;
     }
 
-    private Attempt attempt(DocumentInput doc, List<Candidate> candidates, ModelInfo model) {
+    private Attempt attempt(DocumentInput doc, List<Candidate> candidates) {
         Attempt a = new Attempt();
         a.startedAt = clock.instant();
         ExtractionValidator validator = new ExtractionValidator(doc.title(), doc.text(), candidates);
-        List<String> chunks = ExtractionPrompt.chunks(doc.text());
-        a.chunks = chunks.size();
+        List<Chunk> chunks = ExtractionPrompt.chunks(doc.text());
         Set<String> claimKeys = new HashSet<>();
-        for (int i = 0; i < chunks.size(); i++) {
+        for (Chunk chunk : chunks) {
+            if (!a.allChunksAnswered || a.error != null) { // all-or-nothing: the rest are not worth asking
+                a.chunks.add(new ChunkResult(chunk.index(), chunk.start(), chunk.end(), "NOT_ATTEMPTED", 0, 0, null));
+                continue;
+            }
             LlmResult result;
             try {
                 result = llm.complete(new LlmRequest(ExtractionPrompt.SYSTEM,
-                    ExtractionPrompt.user(doc, candidates, chunks.get(i), i + 1, chunks.size()), ExtractionPrompt.SCHEMA, options));
+                    ExtractionPrompt.user(doc, candidates, chunk.text(), chunk.index() + 1, chunks.size()), ExtractionPrompt.SCHEMA, options));
             } catch (LlmUnavailableException e) {
                 throw e;
             } catch (RuntimeException e) {
-                a.error = e.getClass().getSimpleName() + ": " + e.getMessage();
-                return a;
+                a.error = "chunk " + chunk.index() + ": " + e.getClass().getSimpleName() + ": " + e.getMessage();
+                a.chunks.add(new ChunkResult(chunk.index(), chunk.start(), chunk.end(), "CALL_FAILED", 0, 0, a.error));
+                continue;
             }
             a.promptTokens = add(a.promptTokens, result.promptTokens());
             a.outputTokens = add(a.outputTokens, result.outputTokens());
@@ -185,20 +201,20 @@ public class ExtractionService {
                 a.raw.add(answer);
             } catch (Exception e) {
                 a.raw.add(result.content());
-                a.schemaValid = false;
-                a.rejected.add(new Rejection("answer", i, "not valid JSON", abbreviate(result.content())));
+                a.allChunksAnswered = false;
+                a.rejected.add(new Rejection("answer", chunk.index(), "chunk " + chunk.index() + ": not valid JSON", abbreviate(result.content())));
+                a.chunks.add(new ChunkResult(chunk.index(), chunk.start(), chunk.end(), "INVALID_JSON", 0, 0, null));
                 continue;
             }
-            Result r = validator.validate(answer);
-            a.schemaValid &= r.schemaValid();
+            Result r = validator.validate(answer, chunk.ref());
+            int rejectedHere = (int) r.rejections().stream().filter(ExtractionService::countsAsRejection).count();
+            a.chunks.add(new ChunkResult(chunk.index(), chunk.start(), chunk.end(), r.schemaValid() ? "OK" : "SCHEMA_INVALID", r.items(),
+                rejectedHere, null));
+            if (!r.schemaValid()) a.allChunksAnswered = false;
             a.items += r.items();
-            int part = i + 1;
-            r.rejections().forEach(x -> a.rejected.add(new Rejection(x.kind(), x.index(), "chunk " + part + ": " + x.reason(), x.item())));
-            // Overlapping chunks can yield the same item twice: keep the first.
-            for (Claim c : r.claims()) {
-                String key = c.type() + "|" + c.evidence().field() + "|" + c.evidence().start() + "|" + c.evidence().end();
-                if (claimKeys.add(key) && a.claims.size() < ExtractionValidator.MAX_CLAIMS * chunks.size()) a.claims.add(c);
-            }
+            r.rejections().forEach(x -> a.rejected.add(new Rejection(x.kind(), x.index(), "chunk " + chunk.index() + ": " + x.reason(), x.item())));
+            // Overlapping chunks can return the same claim (same wording, type and passage): keep the first, in chunk order.
+            for (Claim c : r.claims()) if (claimKeys.add(c.key())) a.claims.add(c);
             r.sentiments().stream().filter(s -> a.sentiments.stream().noneMatch(x -> x.coinId() == s.coinId())).forEach(a.sentiments::add);
             r.decisions().stream().filter(d -> a.decisions.stream().noneMatch(x -> x.coinId() == d.coinId())).forEach(a.decisions::add);
         }
@@ -206,7 +222,7 @@ public class ExtractionService {
     }
 
     /** Field-level notes (a dropped coin, a removed name) do not make an item a rejection. */
-    private static boolean countsAsRejection(Rejection r) {
+    static boolean countsAsRejection(Rejection r) {
         return !r.kind().equals("claim_coin") && !r.kind().equals("claim_field");
     }
 
@@ -216,7 +232,7 @@ public class ExtractionService {
     }
 
     private Instant nextAttempt(long documentId) {
-        int failures = store.attempts(documentId);
+        int failures = store.consecutiveFailures(documentId);
         Duration wait = BASE_BACKOFF.multipliedBy(1L << Math.min(failures, 10));
         return clock.instant().plus(wait.compareTo(MAX_BACKOFF) > 0 ? MAX_BACKOFF : wait);
     }

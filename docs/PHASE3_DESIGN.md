@@ -1,6 +1,6 @@
 # Phase 3 design: Research Intelligence Foundation
 
-Status: **approved with defaults on 2026-11-29.** M3.1 implemented (V8) and audited (V9): feeds, documents, sightings, canonical-URL dedup, polling, API, Intelligence list. The audit found that several default sources' terms forbid automated collection: terms are now enforced per source (`source.terms_status`; see README), so the §5 table's "Default" column is superseded. Every research read goes through the V10 `research_document` view, which excludes PROHIBITED sources; later stages must do the same. The 735 documents collected from them before the audit were deleted by V11 (approved 2026-11-29, guarded by exact counts, no copy kept). M3.2 implemented (V12): SimHash near-duplicates, coin matching, events, `/events` and coin News; see §6–7 notes. M3.3 detailed design approved 2026-11-29 (§8.1). M3.3a implemented (V13): schema, provider-neutral `LlmClient` (disabled until M3.3b), prompt v1 + JSON schema, deterministic validator (also refuses evidence that is an instruction aimed at the model), extraction queue with retry/backoff and quarantine re-check, API, 30-document synthetic set. M3.3b–c and M3.4 not started.
+Status: **approved with defaults on 2026-11-29.** M3.1 implemented (V8) and audited (V9): feeds, documents, sightings, canonical-URL dedup, polling, API, Intelligence list. The audit found that several default sources' terms forbid automated collection: terms are now enforced per source (`source.terms_status`; see README), so the §5 table's "Default" column is superseded. Every research read goes through the V10 `research_document` view, which excludes PROHIBITED sources; later stages must do the same. The 735 documents collected from them before the audit were deleted by V11 (approved 2026-11-29, guarded by exact counts, no copy kept). M3.2 implemented (V12): SimHash near-duplicates, coin matching, events, `/events` and coin News; see §6–7 notes. M3.3 detailed design approved 2026-11-29 (§8.1). M3.3a implemented (V13): schema, provider-neutral `LlmClient` (disabled until M3.3b), prompt v1 + JSON schema, deterministic validator (also refuses evidence that is an instruction aimed at the model), extraction queue with retry/backoff and quarantine re-check, API, 30-document synthetic set. M3.3a.1 (V14) fixed the M3.3a audit findings, see §8.2. M3.3b–c and M3.4 not started.
 
 **Decisions:** R1 local Ollama · R2 add jsoup · R3 proposed default feeds · R4 all optional sources off ·
 R5 keep feed-provided text indefinitely (personal use, small volume; lets spans be re-verified after re-extraction),
@@ -337,6 +337,44 @@ Runs are never updated; re-processing writes new runs.
 - **M3.3b:** Ollama client, benchmark and gold set. Pulling models (~3–9 GB) needs approval.
 - **M3.3c:** ambiguous-coin confirmation, sentiment read models, UI and the scheduler switch.
 
+
+### 8.2 M3.3a.1 extraction integrity (V14, after the M3.3a audit)
+
+- **Sentiment (prompt/schema v2):** each dimension has its own evidence (`tone_evidence`, `market_evidence`,
+  `implication_evidence`), validated separately and stored with its own field, offsets, text and strength, plus the
+  chunk index. `market_evidence` is null exactly when the article reports no market sentiment. Validator-v1 rows keep
+  their one shared passage as `legacySharedEvidence`; no dimension ever borrows another's evidence.
+- **Run lifecycle:** every attempt is a run and is recorded as the document's latest attempt (`last_attempt_*`). The
+  active run is separate: an OK run becomes active; a PARTIAL run only if there is no OK active run; INVALID and FAILED
+  never. Promotion happens in the same transaction as the run; a trigger refuses an active run of another document or an
+  unusable one. `document.extraction_status` (V13) is retired. Documents with a result are re-extracted only on request.
+- **States** (document detail `extraction.state`, `/claims` `extractionState`):
+  - COMPLETE: the active run is OK. Individual claims may have been rejected (`activeRunRejected`); that is claim-level
+    rejection, not chunk failure.
+  - PARTIAL: the active run is PARTIAL.
+  - FAILED: there is no active result and the last attempt failed.
+  - PENDING: eligible, not yet extracted.
+  - NOT_ELIGIBLE.
+
+  A COMPLETE extraction can still show `lastAttemptStatus = FAILED` after a failed re-extraction, with its earlier
+  claims still visible.
+- **Chunks: all-or-nothing.** A failed call or unusable JSON in any chunk fails the whole attempt; nothing from the
+  other chunks is kept. `chunk_results` records each chunk as OK, CALL_FAILED, INVALID_JSON, SCHEMA_INVALID or
+  NOT_ATTEMPTED. New runs are therefore OK, INVALID or FAILED; PARTIAL is reserved for a future policy that keeps the
+  successful chunks.
+- **Evidence and duplicates:** evidence is searched in the title, then only in the chunk the model saw, and its offsets
+  are converted to the original document. Claims are duplicates only with the same type, normalised wording and
+  passage, so distinct facts from one sentence stay separate, and a repeated sentence resolves to the occurrence the
+  chunk contained.
+- **AI coin decisions** are stored in `coin_confirmation` (run, decision, evidence offsets, chunk, reversal), never in
+  `document_coin`, which stays exactly as the M3.2 matcher wrote it and may be rebuilt by re-analysis. The effective
+  decision is the active run's, unless reverted. `LLM_CONFIRMED` is retired.
+- **Instruction-like text** (an "ignore previous instructions" phrase, `you are now`, a `system:` line at the start of a
+  line, the `<<<DOC-` marker) is flagged (`contains_instruction_text`) and capped at WEAK, not rejected: articles report
+  on prompt injection legitimately. This reduces the risk; it does not solve prompt injection. Model output stays
+  untrusted.
+- **Prompt files** are pinned to LF in `.gitattributes`, so `prompt_sha256` and the text sent to the model are
+  identical on every checkout.
 
 ## 9. Testing and acceptance
 

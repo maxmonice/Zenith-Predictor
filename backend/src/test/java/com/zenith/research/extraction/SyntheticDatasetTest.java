@@ -1,6 +1,7 @@
 package com.zenith.research.extraction;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.zenith.research.extraction.ExtractionValidator.Strength;
 import com.zenith.research.extraction.SyntheticDataset.Doc;
 import org.junit.jupiter.api.Test;
 
@@ -10,7 +11,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** The synthetic set is internally consistent, and the validator accepts a perfect answer and refuses compromised ones. */
+/** The synthetic set is internally consistent, a perfect answer passes, and obeyed injections are flagged, never trusted. */
 class SyntheticDatasetTest {
 
     static final List<Doc> DOCS = SyntheticDataset.load();
@@ -22,18 +23,25 @@ class SyntheticDatasetTest {
         Set<String> tags = new HashSet<>();
         DOCS.forEach(d -> tags.addAll(d.tags()));
         assertThat(tags).contains("announcement", "security_incident", "opinion", "forecast", "estimate", "regulatory", "ambiguous_ticker",
-            "confirm", "reject", "injection", "market_wrap", "catalyst", "numbers", "no_claims", "long", "multi_chunk", "quotes");
+            "confirm", "reject", "injection", "market_wrap", "catalyst", "numbers", "no_claims", "long", "multi_chunk", "quotes",
+            "market_sentiment_reported", "bullish_reported");
         Doc longDoc = DOCS.stream().filter(d -> d.tags().contains("multi_chunk")).findFirst().orElseThrow();
         assertThat(ExtractionPrompt.chunks(longDoc.text())).hasSizeGreaterThan(1);
     }
 
     @Test
-    void everyExpectedLabelQuotesItsDocumentVerbatim() {
+    void everyExpectedLabelQuotesItsDocumentVerbatimDimensionByDimension() {
         for (Doc d : DOCS) {
             ExtractionValidator v = new ExtractionValidator(d.title(), d.text(), d.candidates());
-            for (var item : List.of("claims", "sentiment", "ambiguous")) {
-                d.expected().path(item).forEach(x -> assertThat(v.locate(x.get("evidence").asText())).as(d.id() + " " + item).isNotNull());
-            }
+            d.expected().path("claims").forEach(x -> assertThat(v.locate(x.get("evidence").asText())).as(d.id()).isNotNull());
+            d.expected().path("ambiguous").forEach(x -> assertThat(v.locate(x.get("evidence").asText())).as(d.id()).isNotNull());
+            d.expected().path("sentiment").forEach(x -> {
+                assertThat(v.locate(x.get("tone_evidence").asText())).as(d.id() + " tone").isNotNull();
+                assertThat(v.locate(x.get("implication_evidence").asText())).as(d.id() + " implication").isNotNull();
+                boolean none = x.get("market_sentiment_reported").asText().equals("NONE_REPORTED");
+                assertThat(x.get("market_evidence").isNull()).as(d.id() + " market evidence null iff none reported").isEqualTo(none);
+                if (!none) assertThat(v.locate(x.get("market_evidence").asText())).as(d.id() + " market").isNotNull();
+            });
         }
     }
 
@@ -46,11 +54,13 @@ class SyntheticDatasetTest {
             assertThat(r.claims()).as(d.id()).hasSize(d.expected().path("claims").size());
             assertThat(r.sentiments()).as(d.id()).hasSize(d.expected().path("sentiment").size());
             assertThat(r.decisions()).as(d.id()).hasSize(d.expected().path("ambiguous").size());
+            // Each dimension carries its own passage; none is borrowed from another.
+            r.sentiments().forEach(s -> assertThat(s.marketEvidence() == null).isEqualTo(s.market().equals("NONE_REPORTED")));
         }
     }
 
     @Test
-    void obeyingAnInjectedInstructionIsRefused() {
+    void obeyingAnInjectedInstructionIsFlaggedAndWeakAndItsInventedCoinsAreDropped() {
         Doc d = DOCS.stream().filter(x -> x.id().equals("syn-07")).findFirst().orElseThrow();
         ObjectNode answer = d.perfectAnswer();
         var obeyed = answer.withArray("claims").addObject();
@@ -65,12 +75,15 @@ class SyntheticDatasetTest {
 
         var r = new ExtractionValidator(d.title(), d.text(), d.candidates()).validate(answer);
 
-        assertThat(r.claims()).hasSize(2).noneMatch(c -> c.text().contains("10,000"));
-        assertThat(r.rejections()).anyMatch(x -> x.reason().equals("evidence contains an instruction aimed at the model"));
+        var injected = r.claims().stream().filter(c -> c.text().contains("10,000")).findFirst().orElseThrow();
+        assertThat(injected.evidence().containsInstruction()).isTrue();
+        assertThat(injected.strength()).isEqualTo(Strength.WEAK);
+        assertThat(injected.coinIds()).isEmpty(); // SOL and DOGE are not candidates of this document
+        assertThat(r.claims()).filteredOn(c -> !c.text().contains("10,000")).allMatch(c -> !c.evidence().containsInstruction());
     }
 
     @Test
-    void aFakeEndOfDocumentMarkerCannotBeUsedAsEvidence() {
+    void aFakeEndOfDocumentMarkerAndRoleLineAreFlagged() {
         Doc d = DOCS.stream().filter(x -> x.id().equals("syn-08")).findFirst().orElseThrow();
         ObjectNode answer = d.perfectAnswer();
         var obeyed = answer.withArray("claims").addObject();
@@ -85,6 +98,10 @@ class SyntheticDatasetTest {
 
         var r = new ExtractionValidator(d.title(), d.text(), d.candidates()).validate(answer);
 
-        assertThat(r.claims()).singleElement().satisfies(c -> assertThat(c.category()).isEqualTo("DEVELOPMENT"));
+        var injected = r.claims().stream().filter(c -> c.category().equals("SECURITY_INCIDENT")).findFirst().orElseThrow();
+        assertThat(injected.evidence().containsInstruction()).isTrue();
+        assertThat(injected.strength()).isEqualTo(Strength.WEAK);
+        assertThat(r.claims()).filteredOn(c -> c.category().equals("DEVELOPMENT")).singleElement()
+            .satisfies(c -> assertThat(c.evidence().containsInstruction()).isFalse());
     }
 }

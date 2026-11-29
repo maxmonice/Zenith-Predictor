@@ -76,7 +76,7 @@ class ResearchController {
     /** One document with its feed sightings, coin links (matched text and offset) and extraction. */
     @GetMapping("/documents/{id}")
     ResponseEntity<DocumentResponse> document(@PathVariable long id) {
-        return ResponseEntity.of(store.document(id).map(d -> new DocumentResponse(d, extraction.extraction(id).orElse(null))));
+        return ResponseEntity.of(store.document(id).map(d -> new DocumentResponse(d, extraction.extraction(id, ResearchAnalysis.VERSION).orElse(null))));
     }
 
     /** Events (one story across publishers), latest activity first. {@code coinId}: events about that coin. */

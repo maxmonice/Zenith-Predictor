@@ -3,3 +3,5 @@ gradlew text eol=lf
 *.sh text eol=lf
 *.bat text eol=crlf
 *.jar binary
+# Versioned model prompts and schemas are hashed and sent to the model byte for byte: never convert their line endings.
+backend/src/main/resources/prompts/* text eol=lf

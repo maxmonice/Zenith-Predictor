@@ -11,7 +11,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-/** The committed synthetic evaluation set (src/test/resources/eval/synthetic-v1.json). Invented text only. */
+/** The committed synthetic evaluation set (src/test/resources/eval/synthetic-v2.json). Invented text only. */
 public final class SyntheticDataset {
 
     static final ObjectMapper JSON = new ObjectMapper();
@@ -42,7 +42,7 @@ public final class SyntheticDataset {
     }
 
     public static List<Doc> load() {
-        try (InputStream in = SyntheticDataset.class.getResourceAsStream("/eval/synthetic-v1.json")) {
+        try (InputStream in = SyntheticDataset.class.getResourceAsStream("/eval/synthetic-v2.json")) {
             JsonNode root = JSON.readTree(in);
             List<Doc> docs = new ArrayList<>();
             long nextCoinId = 1;

@@ -62,6 +62,7 @@ class ExtractionIntegrationTest {
     @Autowired ResearchService research;
     @Autowired ResearchAnalysis analysis;
     @Autowired ExtractionService extraction;
+    @Autowired ExtractionStore store;
     @Autowired JdbcClient db;
     @Autowired MockMvc mvc;
 
@@ -73,8 +74,8 @@ class ExtractionIntegrationTest {
 
     @BeforeEach
     void reset() {
-        db.sql("update document set active_run_id = null").update();
-        db.sql("truncate eval_label, claim_coin, claim, document_sentiment, extraction_run, document_coin, document_sighting, document, event, job_run "
+        db.sql("update document set active_run_id = null, last_attempt_run_id = null").update();
+        db.sql("truncate eval_label, coin_confirmation, claim_coin, claim, document_sentiment, extraction_run, document_coin, document_sighting, document, event, job_run "
             + "restart identity").update();
         db.sql("delete from universe_membership").update();
         db.sql("update feed set enabled = true, etag = null, last_modified = null, last_polled_at = null, consecutive_failures = 0, "
@@ -122,6 +123,12 @@ class ExtractionIntegrationTest {
             + ",\"attributed_to\":null,\"time_reference\":null,\"evidence\":\"" + evidence + "\",\"model_confidence\":\"HIGH\"}";
     }
 
+    static String sentimentJson(String coin, String tone, String toneEv, String market, String marketEv, String implication, String implicationEv) {
+        return "{\"coin\":\"" + coin + "\",\"article_tone\":\"" + tone + "\",\"tone_evidence\":\"" + toneEv + "\",\"market_sentiment_reported\":\""
+            + market + "\",\"market_evidence\":" + (marketEv == null ? "null" : "\"" + marketEv + "\"") + ",\"implication\":\"" + implication
+            + "\",\"implication_evidence\":\"" + implicationEv + "\"}";
+    }
+
     static String answer(String claims, String sentiment, String ambiguous) {
         return "{\"claims\":[" + claims + "],\"sentiment\":[" + sentiment + "],\"ambiguous_coins\":[" + ambiguous + "]}";
     }
@@ -154,8 +161,8 @@ class ExtractionIntegrationTest {
                 "The new Solana validator client went live on mainnet on Tuesday after a six-month test period.")
                 + "," + claimJson("The client cuts block propagation time by 30%", "FACT", "DEVELOPMENT", "[\"SOL\"]",
                 "Its developers said the client cuts block propagation time by 30%."),
-            "{\"coin\":\"SOL\",\"article_tone\":\"POSITIVE\",\"market_sentiment_reported\":\"NONE_REPORTED\",\"implication\":\"POSITIVE\","
-                + "\"evidence\":\"Solana validator client reaches mainnet\"}", ""))));
+            sentimentJson("SOL", "POSITIVE", "Solana validator client reaches mainnet", "NONE_REPORTED", null, "POSITIVE",
+                "Its developers said the client cuts block propagation time by 30%."), ""))));
 
         var report = extraction.process(10);
 
@@ -165,25 +172,41 @@ class ExtractionIntegrationTest {
         assertThat(row("select r.status || '|' || r.model || '|' || r.model_digest || '|' || r.prompt_version || '|' || r.prompt_sha256 || '|' "
             + "|| r.validator_version || '|' || r.input_sha256 || '|' || (r.options->>'temperature') || '|' || r.total_ms "
             + "from extraction_run r where r.document_id = ?", id))
-            .isEqualTo("OK|fake-model:4b|sha256:feedface|extraction-v1|" + ExtractionPrompt.SHA256 + "|1|"
+            .isEqualTo("OK|fake-model:4b|sha256:feedface|extraction-v2|" + ExtractionPrompt.SHA256 + "|2|"
                 + new ExtractionPrompt.DocumentInput("", "", null, SOL_TITLE, SOL_TEXT).sha256() + "|0.0|1100");
         // Offsets index into the stored text exactly.
         assertThat(row("select string_agg((substr(d.text, c.span_start + 1, c.span_end - c.span_start) = c.evidence_span)::text || ':' "
             + "|| c.evidence_strength, ',' order by c.ordinal) from claim c join document d on d.id = c.document_id where d.id = ?", id))
             .isEqualTo("true:STRONG,true:WEAK");
-        assertThat(row("select extraction_status || '/' || (active_run_id is not null) from document where id = ?", id)).isEqualTo("DONE/true");
+        assertThat(row("select last_attempt_status || '/' || (active_run_id = last_attempt_run_id) from document where id = ?", id)).isEqualTo("OK/true");
+        // Each sentiment dimension has its own passage and offsets into the original document.
+        assertThat(row("select tone_field || ':' || (substr(d.title, s.tone_start + 1, s.tone_end - s.tone_start) = s.tone_evidence) || '|' "
+            + "|| implication_field || ':' || (substr(d.text, s.implication_start + 1, s.implication_end - s.implication_start) = s.implication_evidence) "
+            + "|| '|' || coalesce(s.market_evidence, 'no-market') || '|' || s.chunk_index from document_sentiment s join document d on d.id = s.document_id "
+            + "where d.id = ?", id)).isEqualTo("TITLE:true|TEXT:true|no-market|0");
 
         mvc.perform(get("/api/research/claims").param("coinId", String.valueOf(sol)).param("from", "2026-11-01").with(user("admin")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.length()").value(2))
             .andExpect(jsonPath("$[0].verification").value("EXTRACTED_UNVERIFIED"))
             .andExpect(jsonPath("$[0].model").value("fake-model:4b"))
-            .andExpect(jsonPath("$[0].coins[0]").value("SOL"));
+            .andExpect(jsonPath("$[0].coins[0]").value("SOL"))
+            .andExpect(jsonPath("$[0].runStatus").value("OK"))
+            .andExpect(jsonPath("$[0].extractionState").value("COMPLETE"))
+            .andExpect(jsonPath("$[0].chunkIndex").value(0));
         mvc.perform(get("/api/research/documents/" + id).with(user("admin")))
             .andExpect(jsonPath("$.document.title").value(SOL_TITLE))
             .andExpect(jsonPath("$.coins[0].symbol").value("SOL"))
+            .andExpect(jsonPath("$.extraction.state").value("COMPLETE"))
+            .andExpect(jsonPath("$.extraction.activeRunStatus").value("OK"))
+            .andExpect(jsonPath("$.extraction.lastAttemptStatus").value("OK"))
             .andExpect(jsonPath("$.extraction.claims.length()").value(2))
             .andExpect(jsonPath("$.extraction.sentiment[0].articleTone").value("POSITIVE"))
+            .andExpect(jsonPath("$.extraction.sentiment[0].tone.text").value("Solana validator client reaches mainnet"))
+            .andExpect(jsonPath("$.extraction.sentiment[0].tone.field").value("TITLE"))
+            .andExpect(jsonPath("$.extraction.sentiment[0].implicationEvidence.text").value("Its developers said the client cuts block propagation time by 30%."))
+            .andExpect(jsonPath("$.extraction.sentiment[0].market").doesNotExist())
+            .andExpect(jsonPath("$.extraction.sentiment[0].legacySharedEvidence").doesNotExist())
             .andExpect(jsonPath("$.extraction.runs[0].active").value(true));
         long runId = Long.parseLong(row("select id::text from extraction_run where document_id = ?", id));
         mvc.perform(get("/api/research/runs/" + runId).with(user("admin")))
@@ -197,13 +220,13 @@ class ExtractionIntegrationTest {
         extraction.process(10);
 
         // About a candidate coin (linked or ambiguous) or from a regulator; the coinless wallet guide is not eligible.
-        assertThat(row("select string_agg(d.url, ',' order by d.url) from document d where d.extraction_status = 'DONE'"))
+        assertThat(row("select string_agg(d.url, ',' order by d.url) from document d where d.active_run_id is not null"))
             .isEqualTo("https://coindesk.com/newsletter,https://coindesk.com/sol,https://cryptoslate.com/miners,https://www.sec.gov/n/1");
-        assertThat(row("select coalesce(extraction_status, 'never') from document where url = 'https://coindesk.com/wallet'")).isEqualTo("never");
+        assertThat(row("select coalesce(last_attempt_status, 'never') from document where url = 'https://coindesk.com/wallet'")).isEqualTo("never");
     }
 
     @Test
-    void partlyInvalidAnswersArePartialAndEveryRejectionIsRecorded() {
+    void rejectedIndividualClaimsLeaveACompleteExtractionWithTheRejectionsRecorded() throws Exception {
         ingest();
         answers.put(SOL_TITLE, new ArrayDeque<>(List.of(answer(
             claimJson("The client cuts block propagation time by 30%", "FACT", "DEVELOPMENT", "[\"SOL\"]",
@@ -214,8 +237,13 @@ class ExtractionIntegrationTest {
 
         long id = doc("https://coindesk.com/sol");
         assertThat(row("select status || '/' || jsonb_array_length(rejected_items) || '/' || (rejected_items->0->>'reason') "
-            + "from extraction_run where document_id = ?", id)).isEqualTo("PARTIAL/1/chunk 1: evidence not found in document");
+            + "from extraction_run where document_id = ?", id))
+            .isEqualTo("OK/1/chunk 0: evidence not found in the title or in the chunk the model was given");
         assertThat(row("select count(*)::text from claim where document_id = ?", id)).isEqualTo("1");
+        // Claim-level rejection is not chunk-level failure: every chunk answered, so the extraction is COMPLETE.
+        mvc.perform(get("/api/research/documents/" + id).with(user("admin")))
+            .andExpect(jsonPath("$.extraction.state").value("COMPLETE"))
+            .andExpect(jsonPath("$.extraction.activeRunRejected").value(1));
     }
 
     @Test
@@ -229,7 +257,7 @@ class ExtractionIntegrationTest {
         long id = doc("https://coindesk.com/sol");
         assertThat(row("select string_agg(attempt || ':' || status, ',' order by id) from extraction_run where document_id = ?", id))
             .isEqualTo("1:INVALID,2:FAILED");
-        assertThat(row("select extraction_status || '/' || extraction_attempts || '/' || (next_extraction_at = ?::timestamptz)::text "
+        assertThat(row("select last_attempt_status || '/' || extraction_attempts || '/' || (next_extraction_at = ?::timestamptz)::text "
             + "|| '/' || (active_run_id is null)::text from document where id = ?", now.plus(Duration.ofMinutes(15)).toString(), id))
             .isEqualTo("FAILED/1/true/true");
         assertThat(row("select count(*)::text from claim where document_id = ?", id)).isEqualTo("0");
@@ -252,7 +280,7 @@ class ExtractionIntegrationTest {
 
         assertThat(report.stoppedBecause()).isEqualTo("model unavailable: ollama not running");
         assertThat(row("select count(*)::text from extraction_run")).isEqualTo("0");
-        assertThat(row("select count(*)::text from document where extraction_status is not null")).isEqualTo("0");
+        assertThat(row("select count(*)::text from document where last_attempt_status is not null or active_run_id is not null")).isEqualTo("0");
     }
 
     @Test
@@ -297,25 +325,7 @@ class ExtractionIntegrationTest {
     }
 
     @Test
-    void longDocumentsAreSplitAndOverlapDuplicatesMerged() {
-        String head = "This Solana client release fixes a memory leak in the peer manager. ";
-        String text = head + "Internal refactoring with no user-visible change. ".repeat(160) + "Operators should upgrade before 4 December.";
-        bodies.put(COINDESK, rss(item("Solana client release notes", "https://coindesk.com/notes", text)));
-        research.poll(true);
-        analysis.process();
-        String c = claimJson("This Solana client release fixes a memory leak", "ANNOUNCEMENT", "DEVELOPMENT", "[\"SOL\"]", head.strip());
-        answers.put("Solana client release notes", new ArrayDeque<>(List.of(answer(c, "", ""))));
-
-        extraction.process(10);
-
-        long id = doc("https://coindesk.com/notes");
-        assertThat(Integer.parseInt(row("select chunks::text from extraction_run where document_id = ?", id))).isGreaterThan(1);
-        verify(llm, atLeast(2)).complete(any());
-        assertThat(row("select count(*)::text from claim where document_id = ?", id)).isEqualTo("1"); // same evidence from each chunk, kept once
-    }
-
-    @Test
-    void ambiguousDecisionsAreValidatedAndRecordedNotYetApplied() {
+    void aiCoinDecisionsAreRecordedApartFromTheMatcherAndSurviveReanalysisAndReversal() throws Exception {
         ingest();
         answers.put("Use the LINK below", new ArrayDeque<>(List.of(answer("", "",
             "{\"coin\":\"LINK\",\"decision\":\"REJECT\",\"evidence\":\"Use the LINK at the bottom of the page to subscribe.\"}"))));
@@ -325,7 +335,28 @@ class ExtractionIntegrationTest {
         long id = doc("https://coindesk.com/newsletter");
         assertThat(row("select (ambiguous_decisions->0->>'decision') || '/' || (ambiguous_decisions->0->>'symbol') from extraction_run "
             + "where document_id = ?", id)).isEqualTo("REJECT/LINK");
-        assertThat(row("select status || '/' || method from document_coin where document_id = ?", id)).isEqualTo("AMBIGUOUS/TICKER");
+        String matcherRow = "select status || '/' || method || '/' || evidence_span || '/' || field || '/' || span_start from document_coin where document_id = ?";
+        assertThat(row(matcherRow, id)).isEqualTo("AMBIGUOUS/TICKER/LINK/TITLE/8");
+        assertThat(row("select decision || '/' || evidence_span || '/' || chunk_index || '/' || (run_id = (select active_run_id from document where id = ?)) "
+            + "from coin_confirmation where document_id = ?", id, id))
+            .isEqualTo("REJECT/Use the LINK at the bottom of the page to subscribe./0/true");
+        // M3.2 re-analysis rebuilds document_coin; the AI decision history is untouched and the matcher row is as before.
+        analysis.requestReanalysis();
+        analysis.process();
+        assertThat(row(matcherRow, id)).isEqualTo("AMBIGUOUS/TICKER/LINK/TITLE/8");
+        assertThat(row("select count(*)::text from coin_confirmation where document_id = ?", id)).isEqualTo("1");
+        mvc.perform(get("/api/research/documents/" + id).with(user("admin")))
+            .andExpect(jsonPath("$.coins[0].method").value("TICKER"))
+            .andExpect(jsonPath("$.extraction.coinDecisions[0].decision").value("REJECT"))
+            .andExpect(jsonPath("$.extraction.coinDecisions[0].effective").value(true));
+        // Reversal keeps the record and only marks it no longer effective.
+        long confirmation = Long.parseLong(row("select id::text from coin_confirmation where document_id = ?", id));
+        assertThat(store.revertConfirmation(confirmation, "reviewed by hand", now)).isTrue();
+        assertThat(store.revertConfirmation(confirmation, "again", now)).isFalse();
+        mvc.perform(get("/api/research/documents/" + id).with(user("admin")))
+            .andExpect(jsonPath("$.extraction.coinDecisions[0].effective").value(false))
+            .andExpect(jsonPath("$.extraction.coinDecisions[0].revertedReason").value("reviewed by hand"));
+        assertThat(row(matcherRow, id)).isEqualTo("AMBIGUOUS/TICKER/LINK/TITLE/8");
     }
 
     @Test
@@ -350,8 +381,11 @@ class ExtractionIntegrationTest {
         mvc.perform(get("/api/research/extraction/status").with(user("admin")))
             .andExpect(jsonPath("$.modelReachable").value(true))
             .andExpect(jsonPath("$.model.digest").value("sha256:feedface"))
-            .andExpect(jsonPath("$.promptVersion").value("extraction-v1"))
-            .andExpect(jsonPath("$.queue.due").value(4));
+            .andExpect(jsonPath("$.promptVersion").value("extraction-v2"))
+            .andExpect(jsonPath("$.validatorVersion").value("2"))
+            .andExpect(jsonPath("$.queue.due").value(4))
+            .andExpect(jsonPath("$.queue.states.PENDING").value(4))
+            .andExpect(jsonPath("$.queue.states.NOT_ELIGIBLE").value(1));
         mvc.perform(post("/api/research/extract").with(user("admin"))).andExpect(status().isForbidden()); // CSRF
         mvc.perform(get("/api/research/claims")).andExpect(status().isUnauthorized());
     }

@@ -228,4 +228,124 @@ class ResearchMigrationTest {
             assertThat(one(s, "select count(*) from document")).isEqualTo("736");
         }
     }
+
+    // ------------------------------------------------------------------ V14: extraction integrity
+
+    /** Under V13: a document with a matcher link, an OK run with a claim and a v1 (shared-evidence) sentiment row, active. */
+    private static long v13Extraction(Connection c, Statement s) throws Exception {
+        insert(c, "CryptoSlate", "https://cryptoslate.com/v13", "Bitcoin steady", "Bitcoin held its range on Friday.");
+        s.execute("insert into coin (symbol, name) values ('BTC', 'Bitcoin')");
+        s.execute("insert into document_coin (document_id, coin_id, status, method, in_title, field, span_start, evidence_span) "
+            + "select d.id, k.id, 'LINKED', 'NAME', true, 'TITLE', 0, 'Bitcoin' from document d, coin k where d.url = 'https://cryptoslate.com/v13'");
+        s.execute("insert into extraction_run (document_id, attempt, status, prompt_version, prompt_sha256, schema_version, validator_version, "
+            + "options, input_sha256, chunks, started_at, finished_at) select id, 1, 'OK', 'extraction-v1', 'h', '1', '1', '{}', 'i', 1, "
+            + "timestamptz '2026-11-29 05:00Z', timestamptz '2026-11-29 05:01Z' from document where url = 'https://cryptoslate.com/v13'");
+        s.execute("insert into claim (run_id, document_id, ordinal, text, claim_type, category, field, span_start, span_end, evidence_span, evidence_strength) "
+            + "select r.id, r.document_id, 0, 'Bitcoin held its range', 'FACT', 'MARKET_MOVE', 'TEXT', 0, 33, 'Bitcoin held its range on Friday.', 'STRONG' "
+            + "from extraction_run r");
+        s.execute("insert into document_sentiment (run_id, document_id, coin_id, article_tone, market_sentiment_reported, implication, field, "
+            + "span_start, evidence_span, evidence_strength) select r.id, r.document_id, k.id, 'NEUTRAL', 'NONE_REPORTED', 'NEUTRAL', 'TEXT', 0, "
+            + "'Bitcoin held its range on Friday.', 'STRONG' from extraction_run r, coin k");
+        s.execute("update document set active_run_id = (select id from extraction_run), extraction_status = 'DONE' where url = 'https://cryptoslate.com/v13'");
+        return Long.parseLong(one(s, "select id from document where url = 'https://cryptoslate.com/v13'"));
+    }
+
+    private static final String V13_SNAPSHOT = """
+        select (select string_agg(r.id || ':' || r.status || ':' || r.prompt_version, ',') from extraction_run r) || '|' ||
+               (select string_agg(c.text || ':' || c.span_start || ':' || c.span_end || ':' || c.evidence_span, ',') from claim c) || '|' ||
+               (select string_agg(s.article_tone || ':' || s.evidence_span || ':' || s.span_start, ',') from document_sentiment s) || '|' ||
+               (select string_agg(m.status || ':' || m.method || ':' || m.evidence_span || ':' || m.field || ':' || m.span_start, ',') from document_coin m) || '|' ||
+               (select string_agg(d.active_run_id || ':' || d.extraction_status, ',') from document d where d.active_run_id is not null)""";
+
+    @Test
+    void v14KeepsV13ExtractionDataAndMatchesUntouchedAndRecordsTheLatestAttempt() throws Exception {
+        flyway("13").migrate();
+        String before;
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            v13Extraction(c, s);
+            before = one(s, V13_SNAPSHOT);
+        }
+
+        assertThat(flyway("14").migrate().migrationsExecuted).isEqualTo(1);
+
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            assertThat(one(s, V13_SNAPSHOT)).isEqualTo(before);
+            // The v1 sentiment row keeps its single shared passage; no dimension is filled from it.
+            assertThat(one(s, "select coalesce(tone_evidence, 'none') || '|' || coalesce(implication_evidence, 'none') || '|' || "
+                + "coalesce(market_evidence, 'none') || '|' || evidence_span from document_sentiment"))
+                .isEqualTo("none|none|none|Bitcoin held its range on Friday.");
+            assertThat(one(s, "select last_attempt_status || '|' || (last_attempt_run_id = active_run_id) || '|' || (last_attempt_at at time zone 'UTC') "
+                + "from document where active_run_id is not null")).isEqualTo("OK|true|2026-11-29 05:01:00");
+            assertThat(one(s, "select count(*) from research_document")).isEqualTo("1");
+            assertThat(one(s, "select to_regclass('coin_confirmation') is not null")).isEqualTo("t");
+            // The database now refuses an unusable or foreign active run.
+            assertThatThrownBy(() -> s.execute("insert into extraction_run (document_id, attempt, status, prompt_version, prompt_sha256, schema_version, "
+                + "validator_version, options, input_sha256, chunks, started_at, finished_at) select id, 2, 'FAILED', 'v', 'h', '2', '2', '{}', 'i', 1, "
+                + "now(), now() from document; update document set active_run_id = (select max(id) from extraction_run)"))
+                .isInstanceOf(SQLException.class).hasMessageContaining("is not a usable run of document");
+            // LLM_CONFIRMED is retired on document_coin.
+            assertThatThrownBy(() -> s.execute("update document_coin set method = 'LLM_CONFIRMED'")).isInstanceOf(SQLException.class);
+        }
+    }
+
+    @Test
+    void v12DataUpgradesThroughV14Unchanged() throws Exception {
+        flyway("12").migrate();
+        String snapshot = """
+            select (select string_agg(d.id || ':' || d.title || ':' || d.content_hash || ':' || coalesce(d.event_id::text, '-'), ',' order by d.id) from document d)
+                || '|' || (select string_agg(m.document_id || ':' || m.status || ':' || m.method || ':' || m.evidence_span, ',') from document_coin m)
+                || '|' || (select string_agg(e.id || ':' || e.title || ':' || e.status, ',') from event e)""";
+        String before;
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            insert(c, "CryptoSlate", "https://cryptoslate.com/v12", "Bitcoin steady", "Bitcoin held its range on Friday.");
+            s.execute("insert into coin (symbol, name) values ('BTC', 'Bitcoin')");
+            s.execute("insert into document_coin (document_id, coin_id, status, method, in_title, field, span_start, evidence_span) "
+                + "select d.id, k.id, 'LINKED', 'NAME', true, 'TITLE', 0, 'Bitcoin' from document d, coin k");
+            s.execute("insert into event (title, origin_document_id, first_seen_at, last_seen_at, independent_origin_count, status, updated_at) "
+                + "select title, id, now(), now(), 1, 'UNCONFIRMED', now() from document");
+            s.execute("update document set event_id = (select id from event), analysis_version = 1");
+            before = one(s, snapshot);
+        }
+
+        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(2); // V13 + V14
+
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            assertThat(one(s, snapshot)).isEqualTo(before);
+            assertThat(one(s, "select coalesce(last_attempt_status, 'never') || '|' || coalesce(active_run_id::text, 'none') from document"))
+                .isEqualTo("never|none");
+        }
+    }
+
+    @Test
+    void aFailedV14RollsBackCompletelyAndChangesNothing() throws Exception {
+        flyway("13").migrate();
+        String before;
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            v13Extraction(c, s);
+            // A V13-era AI confirmation written into document_coin: V14 must refuse rather than lose it.
+            s.execute("update document_coin set method = 'LLM_CONFIRMED', confirmed_by_run_id = (select id from extraction_run)");
+            before = one(s, V13_SNAPSHOT);
+        }
+
+        assertThatThrownBy(() -> flyway(null).migrate()).hasMessageContaining("V14 aborted");
+
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            assertThat(one(s, "select max(version::int) from flyway_schema_history where success")).isEqualTo("13");
+            assertThat(one(s, V13_SNAPSHOT)).isEqualTo(before);
+            assertThat(one(s, "select to_regclass('coin_confirmation') is null")).isEqualTo("t");
+            assertThat(one(s, "select count(*) from information_schema.columns where table_name = 'document' and column_name = 'last_attempt_status'"))
+                .isEqualTo("0");
+        }
+    }
+
+    @Test
+    void aFreshDatabaseHasTheV14Guards() throws Exception {
+        flyway(null).migrate();
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            assertThat(one(s, "select count(*) from pg_trigger where tgname = 'document_active_run_guard'")).isEqualTo("1");
+            assertThat(one(s, "select count(*) from pg_constraint where conname in ('document_sentiment_evidence_shape', "
+                + "'document_coin_confirmed_by_run_retired')")).isEqualTo("2");
+            assertThat(one(s, "select max(version::int) from flyway_schema_history where success")).isEqualTo("14");
+        }
+    }
 }
