@@ -25,6 +25,40 @@ server:
         http-only: true
 
 zenith:
+  jobs:
+    enabled: ${ZENITH_JOBS_ENABLED:true}
+    initial-delay: PT1M
+    interval: PT5M
+  ingestion:
+    # true (default): scheduled discovery/snapshot/enrichment make no provider calls; stored data, API reads and
+    # queued enrichment are untouched. Set ZENITH_INGESTION_PAUSED=false to let the scheduler spend CoinPaprika quota.
+    # Manual POST /api/universe/* endpoints still run when called explicitly.
+    paused: ${ZENITH_INGESTION_PAUSED:true}
+  coingecko:
+    base-url: https://api.coingecko.com/api/v3
+    api-key: ${COINGECKO_API_KEY:}
+    min-interval: 700ms   # ~85 calls/min, under the Demo limit of 100
+  providers:
+    market: ${ZENITH_MARKET_PROVIDER:coinpaprika}        # coinpaprika (keyless) | coinmarketcap | coingecko (optional, need keys)
+    candles: ${ZENITH_CANDLE_PROVIDERS:coinbase,binance} # priority order; first verified market is the coin's primary
+    crosscheck: ${ZENITH_CROSSCHECK_PROVIDER:coinlore}   # coinlore | none — annotations only
+  coinpaprika:
+    base-url: https://api.coinpaprika.com
+    min-interval: 2s           # never bursts; the hourly budget is the real limit
+    requests-per-hour: ${ZENITH_COINPAPRIKA_REQUESTS_PER_HOUR:40}  # observed free limit 60/h per IP (shared); keep headroom
+  coinlore:
+    base-url: https://api.coinlore.net
+    min-interval: 1100ms  # CoinLore recommends ~1 req/s
+  coinmarketcap:
+    base-url: https://pro-api.coinmarketcap.com
+    api-key: ${COINMARKETCAP_API_KEY:}
+    min-interval: 1300ms  # ~46 calls/min, under the Basic limit of 50
+  binance:
+    base-url: https://data-api.binance.vision   # market-data-only host, no key
+    min-interval: 100ms
+  coinbase:
+    base-url: https://api.exchange.coinbase.com
+    min-interval: 150ms   # public limit 10 req/s per IP
   admin:
     username: ${ZENITH_ADMIN_USERNAME:}
     password: ${ZENITH_ADMIN_PASSWORD:}

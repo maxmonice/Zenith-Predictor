@@ -39,5 +39,6 @@ dependencies { mockitoAgent("org.mockito:mockito-core") { isTransitive = false }
 
 tasks.test {
     useJUnitPlatform()
-    jvmArgs("-javaagent:${mockitoAgent.asPath}")
+    // -Xshare:off: class-data sharing is disabled by the agent anyway; this just silences the JVM's notice.
+    jvmArgs("-javaagent:${mockitoAgent.asPath}", "-Xshare:off")
 }

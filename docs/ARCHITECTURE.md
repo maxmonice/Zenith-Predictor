@@ -1,6 +1,6 @@
 # Zenith Predictor — Crypto Intelligence Architecture
 
-Status: Phase 1 approved (revision 2, crypto-only), 2026-11-28. Phase 2 in progress.
+Status: Phase 1 approved 2026-11-28; keyless provider revision approved 2026-11-29 (§2.1, §4). Phase 2: M2.1 done. M2.2 staged ingestion implemented and tested (V4–V6); initial universe populated and verified live on 2026-11-29 (29 members, §2.1.1).
 Scope: one investor, personal, non-commercial use. Cryptocurrency only — no stocks, ETFs or forex anywhere in the system.
 
 > Zenith Predictor is a research tool, not licensed financial advice. It is designed to say "insufficient evidence" and "no attractive opportunities" often, and to measure its own accuracy publicly to its user.
@@ -57,15 +57,50 @@ Modular monolith, Java 21 / Spring Boot 3 / Gradle / PostgreSQL 16, React + TS +
 
 Checked 2026-11-28; several prices come from third-party summaries. **Verify on the vendor page before paying.**
 
-### 2.1 Market data
+### 2.1 Market data (revised 2026-11-29: keyless providers only)
 
-| Provider | What we use | Access | Role |
+| Role | Provider | Verified access | Licence status |
 |---|---|---|---|
-| **CoinGecko** | `/coins/markets` (price, mcap, volume, rank, circulating/total/max supply, FDV — up to 250 coins per call), `/coins/{id}/market_chart` (daily close/mcap/volume), `/coins/{id}/ohlc`, `/coins/{id}/tickers` (per-exchange volume + trust score), `/coins/categories`, `/global` (total mcap, dominance) | Demo free: 100 req/min, 10k/month, **365-day history**, attribution required. Paid from ~$35/mo: 300 req/min, 100k/month, full history, `/ohlc/range` | **Primary** (your requirement). |
-| **Coinbase Exchange / Kraken public market data** | Daily OHLCV candles, years of history | Free, no key, public endpoints | **Candidate secondary OHLC source** (D1). Single-venue prices; used for candles, cross-checked against CoinGecko close. |
-| CoinMarketCap | Cross-check of rank/supply | Free Basic tier exists | Future, behind `MarketDataProvider`. |
+| **Primary market data** | **CoinPaprika** free keyless (staged ingestion §2.1.1) (`/v1/tickers`, `/v1/coins/{id}`, `/v1/coins/{id}/markets`, `/v1/tickers/{id}/historical`, `/v1/global`) | No key. **60 requests/hour per IP soft limit (1-hour block), 25k/month hard limit**: these come from CoinPaprika's own 402 response on 2026-11-29. The pricing page says 20,000/month and 10 req/s, and per-endpoint monthly counters were seen in headers. Free `/tickers` omits circulating supply (derived = market_cap / price). OHLCV history is paid (402); daily ticks give 1 year | **Verified:** "Personal use", "Powered by CoinPaprika" credit required, "Nothing is billed automatically" (pricing page). **Unverified:** API terms text (page is a stub), automated-use wording, storage, withdrawal. Website terms forbid "automated data gathering"; assumed to cover the website, not the sold API |
+| **Primary candles** | **Coinbase Exchange** (`/products`, `/products/{id}/candles`) | No key; 10 req/s per IP; 300 candles/request; BTC-USD from 2015-07-20 | Governed by Coinbase's Market Data Terms of Use (docs say so). **Text unread** (403 to automated fetch); readable in a browser |
+| **Secondary candles** (when Coinbase lacks a market) | **Binance** `data-api.binance.vision` | No key; 6,000 weight/min per IP | Vision bulk data CC BY-NC-SA 4.0 (verified). REST API governed by Binance Product Terms of Use: **unread** (binance.com blocked in the Philippines) |
+| **Cross-check, annotations only** | **CoinLore** `/api/tickers` | No key; ~1 req/s recommended; 100 per page | API page: "open… no API key", "100% free". Its terms forbid "automated bots, data mining, or scraping" with no API carve-out: **unresolved conflict** |
+| Optional, disabled | CoinMarketCap, CoinGecko | Need their own free keys | Not required |
 
-Call budget on CoinGecko Demo for a 30-coin universe: daily `/coins/markets` (1–2 calls) + `/global` (1) + `/categories` (1) + per-coin `/ohlc?days=30` and `/tickers` (60) ≈ **65 calls/day ≈ 2,000/month**, plus a one-off 365-day backfill (~30–60 calls). Comfortably inside 10k/month.
+**Call budget:** see §2.1.1. Zenith caps itself at 40 CoinPaprika calls per rolling hour (`ZENITH_COINPAPRIKA_REQUESTS_PER_HOUR`), leaving headroom for other users on a shared IP.
+
+**Identity and consistency rules (implemented in V4):**
+- Only the primary provider creates coins. Others attach only when symbol, normalised name and either a shared contract address, or (both native) price within 2%, agree. Anything less certain goes to `identity_review` and is never linked automatically.
+- Exchange mappings need: CoinPaprika's own venue list showing the coin on that exchange with the same BASE/QUOTE pair, the exchange close within 2%, and one coin per market. A rejected mapping becomes INACTIVE with a reason; outages leave mappings untouched. Implausibly small market lists and mass rejections count as provider anomalies.
+- Derived circulating supply and FDV are stored with basis, formula and `derived_at`. Candles keep `market_id`, `open_time`, `quote_asset` and `candle_kind`.
+- CoinLore results are stored only as `market_snapshot.cross_check_status/note`; no rule or score reads them, and a test asserts that decisions are identical whatever CoinLore says.
+- Membership uses `last_confirmed`: when evidence is unavailable, a member is kept only if fully confirmed within 35 days. Nobody joins on incomplete evidence, and stale data is never re-saved as current.
+
+### 2.1.1 Staged ingestion (V5)
+
+The free CoinPaprika plan allows about 60 requests/hour per IP, so the universe is built in stages that each survive interruption:
+
+| Stage | CoinPaprika calls | What it does |
+|---|---|---|
+| **Discovery** (`POST /api/universe/discover`; automatic when no cycle is younger than 30 days) | 2 (`/tickers` = top 2,000; `/global`) | Opens a `universe_cycle`; stores snapshots (derived supply/FDV) for the top 60 and the global figures; applies listing-only rules (valid data, ≥365 days of history); queues enrichment in `asset_enrichment` (priority BTC, ETH, then rank); admits BTC/ETH |
+| **Enrichment** (scheduler every 5 min; `POST /api/universe/enrich`) | 1–3 per coin: metadata (`/coins/{id}`), venues (`/coins/{id}/markets`), 30-day volume (`/tickers/{id}/historical`, or **0** once 30 own daily snapshots exist) | Each part is committed separately with status and last-success time. An excluded category stops after the metadata call (1 call). Metadata is reused for 90 days |
+| **Evaluation** (after every enriched coin; database only) | 0 | `UniverseRules` on stored evidence. Evidence counts only if verified in the current cycle; missing or stale evidence never verifies a coin and never admits one. A member is never removed for incomplete enrichment, but is shown `verified = false` |
+| **Early stop** | saves calls | Once 30 members are verified and every higher-ranked candidate is decided, lower-ranked non-members are marked `NOT_NEEDED` |
+| **Candle mapping** | 0 (Coinbase/Binance) | Verified members with fresh venues get exchange mappings |
+
+**Expected calls:** discovery 2. Initial enrichment ≈ 100–120 (≈30 eligible × 3 + excluded categories × 1, then early stop), about 2.5–3 hours at 40/hour, with members appearing as they are verified. Later monthly cycles ≈ 40–45 (venues only, with cached metadata and own-snapshot volume). Daily snapshot 2. Total ≈ 120–180/month, far below 25k.
+
+**Recovery:**
+- **Restart mid-pass:** completed parts stay committed and are never re-requested. `provider_request_log` keeps the rolling-hour count across restarts.
+- **402/429:** `provider_quota.blocked_until` is set from Retry-After (at least 1 hour for a 402 without one), and every job honours it. A pass stops cleanly without marking anything failed.
+- **Other errors:** only that part is marked FAILED, with backoff (15 min doubling, up to 24 h) and retried alone.
+- **Discovery failure:** no cycle is created, and the next tick retries when the budget allows.
+- **Cycle lifecycle (V6):** a new discovery supersedes the open cycle (`SUPERSEDED`, `superseded_at`) in the same transaction, under a PostgreSQL advisory lock; a partial unique index allows only one `ENRICHING` cycle per provider. A superseded cycle is never marked `COMPLETE`.
+- **Pause:** `ZENITH_INGESTION_PAUSED=true` (default) stops scheduled provider calls; queued work stays as it is and continues when unpaused.
+
+**Price-data status:** `priceDataStatus` in `GET /api/universe` is `AVAILABLE` when a member has an ACTIVE verified Coinbase/Binance mapping, else `UNAVAILABLE`. It is separate from eligibility: a verified member can have no price data, and later resolution (M2.3) can change it without touching membership. No mapping is ever invented.
+
+**Provenance:** each snapshot keeps `circulating_supply_basis` (`REPORTED`/`DERIVED`), `fdv_basis`, `derivation` and `derived_at`; a row without a basis is stored as unknown (null), never as `REPORTED`. Cross-check annotations keep `cross_check_source_id` and `cross_check_at` (V6; earlier rows backfilled only where the note names CoinLore).
 
 ### 2.2 Tokenomics & on-chain
 
@@ -104,9 +139,9 @@ Call budget on CoinGecko Demo for a 30-coin universe: daily `/coins/markets` (1�
 
 | Phase | Data cost | Notes |
 |---|---|---|
-| 2 | $0 | CoinGecko Demo + public exchange candles |
+| 2 | $0 | CoinMarketCap Basic + Binance/Coinbase public data |
 | 3 | $0 | RSS, Reddit free, YouTube free |
-| 4 | $0–35/mo | CoinGecko paid only if D1 picks it; unlocks curated |
+| 4 | $0 | Unlocks curated; free on-chain tiers |
 | 5–6 | + LLM usage | Set a monthly cap (D5) |
 
 ---
@@ -182,15 +217,19 @@ One small interface per kind of data; one implementation per vendor; vendor chos
 
 ```java
 // market
-interface MarketDataProvider {           // CoinGecko (MVP), CoinMarketCap (later)
-  List<MarketSnapshot> markets(List<String> coinIds);        // price, mcap, vol, rank, supply, FDV
-  GlobalSnapshot global();                                    // total mcap, dominance
-  List<CategoryRef> categories(String coinId);
-  List<ExchangeVolume> venueVolumes(String coinId);           // tickers → concentration
-  List<DailyCloseRow> dailyHistory(String coinId, LocalDate from); // close, mcap, volume
+interface MarketDataProvider {           // CoinPaprika (default, keyless); CoinMarketCap, CoinGecko optional — one active
+  List<MarketRow> topByMarketCap(int limit);                  // universe candidates (+ tags, listing date, 30d volume when available)
+  List<MarketRow> markets(Collection<String> coinIds);       // price, mcap, vol, rank, supply, FDV
+  CoinDetails details(MarketRow row);                         // tags, contracts, 30d volume, venues; parts may be unavailable
 }
-interface CandleProvider {               // CoinGecko /ohlc, Coinbase, Kraken
-  List<DailyCandle> dailyCandles(String coinId, LocalDate from, LocalDate to);
+interface CrossCheckProvider {           // CoinLore — annotations only
+  List<CrossCheckRow> top(int limit);
+  GlobalRow global();                                         // total mcap, dominance, stablecoin cap
+}
+interface CandleProvider {               // Coinbase then Binance by default; order in zenith.providers.candles
+  Set<String> venueIds();                                     // this exchange's ids in aggregator venue lists
+  Map<String, Market> usdMarkets();                           // base symbol → market (quote USD/USDT/USDC)
+  List<DailyCandle> dailyCandles(Market m, LocalDate from, LocalDate to);
 }
 // tokenomics & on-chain
 interface UnlockProvider   { List<UnlockEvent> upcoming(String coinId); }        // curated (MVP), DefiLlama Pro (later)
@@ -211,7 +250,7 @@ Rules every provider follows:
 - Respects its own rate limit (simple token bucket per provider) and retries with backoff on 429/5xx.
 - Never shares a code path with another vendor's parsing — swapping vendors means adding a class + config line.
 
-Coin identity: our `coin.id` is internal; `coin_provider_ref` maps it to each provider's id/symbol (CoinGecko `bitcoin`, Coinbase `BTC-USD`, DefiLlama `bitcoin`/protocol slug). Tickers are not unique across crypto, so never key anything on symbol.
+Coin identity: our `coin.id` is internal; `coin_provider_ref` maps it to each provider's id (CoinMarketCap `1`, Binance `BTCUSDT`, Coinbase `BTC-USD`, CoinGecko `bitcoin`). Tickers are not unique across crypto: exchange mappings are accepted only after the 2% price check (§2.1).
 
 ---
 
@@ -543,7 +582,7 @@ Each phase ends with your approval before the next begins.
 
 | # | Decision | Options | Recommendation |
 |---|---|---|---|
-| D1 | Daily OHLC history source | (a) CoinGecko Demo only: 365 days, true daily OHLC only for last ~30 days; (b) + Coinbase/Kraken public candles: free, multi-year true OHLC, single venue; (c) CoinGecko paid ~$35/mo: full history + `/ohlc/range` | **(b)** now; (c) only if exchange candles prove insufficient |
+| D1 | Daily OHLC history source — **superseded 2026-11-29: Binance primary, Coinbase fallback (§2.1)** | (a) CoinGecko Demo only: 365 days, true daily OHLC only for last ~30 days; (b) + Coinbase/Kraken public candles: free, multi-year true OHLC, single venue; (c) CoinGecko paid ~$35/mo: full history + `/ohlc/range` | **(b)** now; (c) only if exchange candles prove insufficient |
 | D2 | Token-unlock data | (a) Curated manually from official docs with LLM-assisted *proposals* you confirm; (b) DefiLlama Pro / Tokenomist ~$250–300/mo | **(a)** for a 30-coin universe |
 | D3 | On-chain sources for Phase 4 | DefiLlama (free), CryptoQuant Basic (free, verify terms), Coin Metrics Community (free, non-commercial) | Approve all three; no paid on-chain until the ledger shows on-chain factors add value |
 | D4 | Universe rule | Top 30 by mcap after filters in §7 | Approve, or change N / volume floor |
