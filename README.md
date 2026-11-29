@@ -44,6 +44,29 @@ All providers are free and need no API key by default. Each sits behind an inter
 - `POST /api/universe/discover` / `POST /api/universe/enrich` / `POST /api/universe/snapshot`: run a step now. The scheduler does all three automatically (every 5 minutes; discovery every 30 days; snapshot daily after 00:45 UTC). These need a signed-in session and the `X-XSRF-TOKEN` header. Every run is logged in `job_run`.
 - **Scheduled ingestion is paused by default** (`ZENITH_INGESTION_PAUSED=true`), so starting the backend spends no provider quota. While paused, the scheduler makes no provider calls (market data or candles); stored data, API reads and queued enrichment are untouched, and the manual `POST` endpoints above still work when you call them. Set `ZENITH_INGESTION_PAUSED=false` and restart to let the scheduler continue the queued work.
 
+## Research feeds (Phase 3)
+
+Zenith reads public RSS/Atom feeds (news, official project feeds, SEC press releases; no keys) and stores each article once, by canonical URL. It keeps only the text the feed itself provides, never the article page, and shows an excerpt plus a link. Known publisher footers are removed. Design: docs/PHASE3_DESIGN.md.
+
+**A feed being public is not permission to read it automatically.** Each source has a `terms_status`, enforced on every poll (manual or scheduled) and shown by `GET /api/research/sources`:
+
+| Status | Sources (checked 2026-11-29) | Polled |
+|---|---|---|
+| PERMITTED | CryptoSlate (feeds page: personal, non-commercial reading) | Yes |
+| CONDITIONAL | U.S. SEC (automated tools must declare a name and contact email) | Only when `ZENITH_RESEARCH_CONTACT` is set; that value is sent to the SEC only |
+| UNVERIFIED | CoinDesk, Bitcoin Magazine, GitHub release feeds (Bitcoin Core, go-ethereum, Agave) | Only when `ZENITH_RESEARCH_ALLOW_UNVERIFIED=true` |
+| PROHIBITED | Cointelegraph, Decrypt, The Block, Ethereum Foundation Blog (terms forbid automated collection or copying) | Never |
+
+- The check also applies by host: a prohibited publisher's feed cannot be added or polled under another source.
+- `ZENITH_RESEARCH_CONTACT` must be a name and an email (`Jane Doe jane@example.org`); anything else is ignored and the SEC stays off.
+- Every research read uses the `research_document` view, which excludes PROHIBITED sources, so any such content is **quarantined** (`GET /api/research/status` reports the count). The 735 documents collected before the terms check were deleted by migration V11 (approved 2026-11-29; no copy kept); the source and feed records remain, disabled.
+
+- `GET /api/research/documents?sourceType=&q=&from=YYYY-MM-DD&limit=`: newest first (default: last 7 days).
+- `GET /api/research/sources`: sources with terms notes and content policy, and their feeds with health.
+- `GET /api/research/status`: document count, failing feeds, last poll runs.
+- `POST /api/research/poll`: poll every enabled feed now. The scheduler polls due feeds (default every 30 minutes; official and SEC feeds every 6 hours) unless `ZENITH_INGESTION_PAUSED=true`. Polls use conditional GET; a failing feed backs off (interval doubles per failure, up to 24 hours).
+- `POST /api/research/feeds` `{"source","kind","url","pollMinutes"}` and `PATCH /api/research/feeds/{id}` `{"enabled","pollMinutes"}`: add or change feeds.
+
 ## Tests
 
 ```powershell

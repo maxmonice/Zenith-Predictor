@@ -30,10 +30,15 @@ zenith:
     initial-delay: PT1M
     interval: PT5M
   ingestion:
-    # true (default): scheduled discovery/snapshot/enrichment/candles make no provider calls; stored data, API reads and
+    # true (default): scheduled discovery/snapshot/enrichment/candles/research feeds make no provider calls; stored data, API reads and
     # queued enrichment are untouched. Set ZENITH_INGESTION_PAUSED=false to let the scheduler spend CoinPaprika quota.
     # Manual POST /api/universe/* endpoints still run when called explicitly.
     paused: ${ZENITH_INGESTION_PAUSED:true}
+  research:
+    # RSS availability is not permission: sources whose terms are unverified are polled only when this is true.
+    allow-unverified-terms: ${ZENITH_RESEARCH_ALLOW_UNVERIFIED:false}
+    # "Name email@example.com". Sent only to sources whose terms require an identifying User-Agent (SEC); empty = those are skipped.
+    contact: ${ZENITH_RESEARCH_CONTACT:}
   candles:
     backfill-days: ${ZENITH_CANDLE_BACKFILL_DAYS:365}   # history per new exchange mapping; raising it backfills the older days once
   coingecko:

@@ -2,14 +2,17 @@ package com.zenith.ingestion.provider;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * GET with request spacing (to stay under a vendor's rate limit) and bounded retries:
@@ -47,13 +50,27 @@ public final class PacedHttp {
     }
 
     public synchronized <T> T get(Class<T> type, String uri, Object... vars) {
+        return withRetries(() -> {
+            T body = http.get().uri(uri, vars).headers(headers).retrieve().body(type);
+            if (body == null) throw new IllegalStateException("Empty response for " + uri);
+            return body;
+        });
+    }
+
+    /**
+     * GET of an absolute URL (no template expansion) returning status, headers and raw bytes, for conditional requests:
+     * a 304 Not Modified comes back as an entity with no body. Same pacing and retry rules as {@link #get}.
+     */
+    public synchronized ResponseEntity<byte[]> getEntity(URI uri, Consumer<HttpHeaders> extraHeaders) {
+        return withRetries(() -> http.get().uri(uri).headers(headers).headers(extraHeaders).retrieve().toEntity(byte[].class));
+    }
+
+    private <T> T withRetries(Supplier<T> call) {
         for (int attempt = 1; ; attempt++) {
             pace();
             beforeEachAttempt.run();
             try {
-                T body = http.get().uri(uri, vars).headers(headers).retrieve().body(type);
-                if (body == null) throw new IllegalStateException("Empty response for " + uri);
-                return body;
+                return call.get();
             } catch (HttpClientErrorException e) {
                 if (e.getStatusCode() == HttpStatus.PAYMENT_REQUIRED) {
                     throw new ProviderUnavailableException("402 quota or plan limit: " + e.getResponseBodyAsString(), e,
