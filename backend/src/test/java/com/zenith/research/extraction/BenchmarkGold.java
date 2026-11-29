@@ -45,10 +45,21 @@ final class BenchmarkGold {
 
     /**
      * One benchmark document. {@code exhaustive}: every claim worth extracting is labelled, so an unmatched prediction is a
-     * false positive; otherwise it is "unlabelled" and left out of precision.
+     * false positive; otherwise it is "unlabelled" and left out of precision. {@code relevance}: CRYPTO, BORDERLINE or NONE
+     * (docs/M3.3B_BENCHMARK.md); it selects the per-segment metrics and never changes how a claim is matched.
      */
     record Case(String id, DocumentInput input, List<Candidate> candidates, boolean exhaustive, List<ExpClaim> claims,
-                List<ExpSentiment> sentiment, List<ExpDecision> ambiguous) {}
+                List<ExpSentiment> sentiment, List<ExpDecision> ambiguous, String relevance) {
+
+        /** crypto_exhaustive, crypto_non_exhaustive, borderline or none. */
+        String segment() {
+            return switch (relevance) {
+                case "NONE" -> "none";
+                case "BORDERLINE" -> "borderline";
+                default -> exhaustive ? "crypto_exhaustive" : "crypto_non_exhaustive";
+            };
+        }
+    }
 
     record Dataset(String name, String version, String sha256, List<Case> cases, List<String> skipped) {}
 
@@ -86,7 +97,7 @@ final class BenchmarkGold {
             List<ExpDecision> ambiguous = new ArrayList<>();
             for (JsonNode a : d.expected().path("ambiguous")) ambiguous.add(new ExpDecision(a.get("coin").asText(), a.get("decision").asText()));
             cases.add(new Case(d.id(), new DocumentInput("Synthetic", "NEWS", null, d.title(), d.text()), d.candidates(), true, claims,
-                sentiment, ambiguous));
+                sentiment, ambiguous, "CRYPTO"));
         }
         return new Dataset("synthetic", "synthetic-v2", UrlCanonicalizer.sha256(new String(bytes, java.nio.charset.StandardCharsets.UTF_8)),
             cases, List.of());
@@ -152,16 +163,19 @@ final class BenchmarkGold {
             }
             List<ExpDecision> ambiguous = new ArrayList<>();
             for (JsonNode a : d.path("ambiguous")) if (included(a, id)) ambiguous.add(new ExpDecision(a.get("coin").asText(), a.get("decision").asText()));
-            cases.add(new Case(String.valueOf(id), input.get(), candidates(db, id), d.path("exhaustive").asBoolean(), claims, sentiment, ambiguous));
+            cases.add(new Case(String.valueOf(id), input.get(), candidates(db, id), d.path("exhaustive").asBoolean(), claims, sentiment, ambiguous,
+                d.path("relevance").asText("CRYPTO")));
         }
         return new Dataset("gold", root.path("version").asText(), UrlCanonicalizer.sha256(raw), cases, skipped);
     }
 
-    /** An item counts when accepted, or proposed inside an accepted document; UNCERTAIN must be resolved first. */
+    /** In an accepted document every item must be resolved: ACCEPTED or EDITED items count, REJECTED ones are ignored. */
     private static boolean included(JsonNode item, long doc) {
         String review = item.path("review").asText("PROPOSED");
-        if (review.equals("UNCERTAIN")) throw new IllegalStateException("document " + doc + " is accepted but still has an UNCERTAIN item");
-        return review.equals("ACCEPTED") || review.equals("PROPOSED") || review.equals("EDITED");
+        if (!GoldReviewTool.RESOLVED.contains(review)) {
+            throw new IllegalStateException("document " + doc + " is accepted but item " + item.path("id").asText() + " is still " + review);
+        }
+        return !review.equals("REJECTED");
     }
 
     private static Set<String> set(JsonNode array) {

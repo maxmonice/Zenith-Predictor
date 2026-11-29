@@ -126,7 +126,44 @@ final class BenchmarkScorer {
                 if (p.evidenceFound()) n.add(prefix + ".supported_fully_correct", 1);
             }
         }
-        byCoin.keySet().stream().filter(k -> !known.contains(k)).forEach(k -> n.add(prefix + ".extra", 1));
+        n.add(prefix + ".rows_emitted", byCoin.size());
+        long unexpected = byCoin.keySet().stream().filter(k -> !known.contains(k)).count();
+        n.add(prefix + ".extra", unexpected); // legacy name, kept
+        n.add(prefix + ".unexpected_rows", unexpected);
+        return n;
+    }
+
+    /**
+     * Document-level behaviour by relevance (docs/M3.3B_BENCHMARK.md, "Relevance metrics"), for raw and accepted output:
+     * NONE documents (correct abstention), BORDERLINE documents (emitted, matched and unexpected items), and claim counts
+     * per segment for segment precision. Matching is exactly {@link #claims}; only the grouping is new.
+     */
+    static Counts relevance(Case c, List<PredClaim> rawClaims, List<PredSentiment> rawSentiment, List<PredClaim> accClaims,
+                            List<PredSentiment> accSentiment) {
+        Counts n = new Counts();
+        String seg = c.segment();
+        if (seg.equals("none")) n.add("none.documents_evaluated", 1);
+        if (seg.equals("borderline")) n.add("borderline.documents_evaluated", 1);
+        for (String p : List.of("raw", "accepted")) {
+            List<PredClaim> claims = p.equals("raw") ? rawClaims : accClaims;
+            long rows = (p.equals("raw") ? rawSentiment : accSentiment).stream().map(PredSentiment::coin).distinct().count();
+            Counts segClaims = claims(p + ".claims." + seg, c, claims);
+            n.addAll(segClaims);
+            if (seg.equals("none")) {
+                if (!claims.isEmpty()) n.add(p + ".none.documents_with_claims", 1);
+                if (rows > 0) n.add(p + ".none.documents_with_sentiment", 1);
+                if (claims.isEmpty() && rows == 0) n.add(p + ".none.clean_documents", 1);
+            }
+            if (seg.equals("borderline")) {
+                long matched = segClaims.get(p + ".claims.borderline.matched", 0);
+                if (!claims.isEmpty()) n.add(p + ".borderline.documents_with_claims", 1);
+                if (rows > 0) n.add(p + ".borderline.documents_with_sentiment", 1);
+                n.add(p + ".borderline.claims_emitted", claims.size());
+                n.add(p + ".borderline.claims_matched", matched);
+                n.add(p + ".borderline.claims_unexpected", claims.size() - matched);
+                n.add(p + ".borderline.sentiment_rows_emitted", rows);
+            }
+        }
         return n;
     }
 
@@ -169,9 +206,16 @@ final class BenchmarkScorer {
             put(r, s + ".evidence_supported_coverage", n.get(s + ".supported", 0), expected);
             put(r, s + ".fully_correct_coverage", n.get(s + ".fully_correct", 0), expected);
             put(r, s + ".supported_fully_correct_coverage", n.get(s + ".supported_fully_correct", 0), expected);
+            put(r, s + ".unexpected_rows_rate", n.get(s + ".unexpected_rows", 0), n.get(s + ".rows_emitted", 0));
             put(r, s + ".tone_label_accuracy", n.get(s + ".tone_ok", 0), compared);
             put(r, s + ".market_label_accuracy", n.get(s + ".market_ok", 0), compared);
             put(r, s + ".implication_label_accuracy", n.get(s + ".implication_ok", 0), compared);
+            for (String seg : List.of("crypto_exhaustive", "crypto_non_exhaustive", "borderline")) {
+                String k = c + "." + seg;
+                long m = n.get(k + ".matched", 0);
+                put(r, c + ".precision_" + seg, m, m + n.get(k + ".false_positive", 0) + n.get(k + ".unsupported", 0));
+            }
+            put(r, p + ".none.clean_document_rate", n.get(p + ".none.clean_documents", 0), n.get("none.documents_evaluated", 0));
             String a = p + ".ambiguous";
             long amb = n.get(a + ".expected", 0);
             put(r, a + ".decision_accuracy", n.get(a + ".decision_correct", 0), amb);

@@ -42,7 +42,7 @@ import java.util.stream.Collectors;
  *   ./gradlew benchmark --args="run --dataset synthetic [--repeats 2] [--limit N]"
  *   ./gradlew benchmark --args="run --dataset gold"          (refused until the gold set is APPROVED)
  *   ./gradlew benchmark --args="compare local-eval/runs/A local-eval/runs/B"
- *   ./gradlew benchmark --args="review-gold"                  (writes local-eval/gold/review.md)
+ *   ./gradlew benchmark --args="gold validate|summary|render|accept|edit|..."   (gold review, see GoldReviewTool)
  * </pre>
  */
 public final class ExtractionBenchmark {
@@ -54,7 +54,7 @@ public final class ExtractionBenchmark {
     private ExtractionBenchmark() {}
 
     public static void main(String[] argv) throws Exception {
-        Map<String, String> a = args(argv);
+        Map<String, String> a = argv.length > 0 && argv[0].equals("gold") ? Map.of("_command", "gold") : args(argv);
         String command = a.getOrDefault("_command", "run");
         switch (command) {
             case "run" -> {
@@ -75,14 +75,17 @@ public final class ExtractionBenchmark {
                 System.out.println("Run written to " + out.toAbsolutePath());
             }
             case "compare" -> System.out.println(compare(Path.of(a.get("_1")), Path.of(a.get("_2"))));
-            case "review-gold" -> {
+            case "review-gold" -> main(new String[]{"gold", "render"});
+            case "gold" -> {
                 try (Connection db = connect()) {
-                    Path gold = Path.of(a.getOrDefault("gold", "local-eval/gold/gold-v1.json"));
-                    Path out = Path.of(a.getOrDefault("out", "local-eval/gold/review.md"));
-                    System.out.println(BenchmarkReview.write(gold, db, out));
+                    var tool = new GoldReviewTool(Path.of(System.getProperty("zenith.gold", "local-eval/gold/gold-v1.json")), db, Clock.systemUTC());
+                    System.out.println(tool.run(Arrays.asList(argv).subList(1, argv.length)));
+                } catch (IllegalArgumentException e) {
+                    System.err.println("Refused: " + e.getMessage());
+                    System.exit(2);
                 }
             }
-            default -> throw new IllegalArgumentException("unknown command " + command + " (run, compare, review-gold)");
+            default -> throw new IllegalArgumentException("unknown command " + command + " (run, compare, gold, review-gold)");
         }
     }
 
@@ -247,6 +250,7 @@ public final class ExtractionBenchmark {
         n.addAll(BenchmarkScorer.claims("raw.claims", c, rawClaims)).addAll(BenchmarkScorer.claims("accepted.claims", c, accClaims));
         n.addAll(BenchmarkScorer.sentiment("raw.sentiment", c, rawSentiment)).addAll(BenchmarkScorer.sentiment("accepted.sentiment", c, accSentiment));
         n.addAll(BenchmarkScorer.ambiguous("raw.ambiguous", c, rawDecisions)).addAll(BenchmarkScorer.ambiguous("accepted.ambiguous", c, accDecisions));
+        n.addAll(BenchmarkScorer.relevance(c, rawClaims, rawSentiment, accClaims, accSentiment));
         long totalMs = 0;
         for (Recording.Call call : rec.calls) {
             n.add("calls", 1);
@@ -352,7 +356,7 @@ public final class ExtractionBenchmark {
         StringBuilder sb = new StringBuilder("# Benchmark " + m.get("runId").asText() + "\n\n");
         sb.append("- Dataset: ").append(m.at("/dataset/name").asText()).append(' ').append(m.at("/dataset/version").asText())
             .append(" (").append(m.at("/dataset/documents").asInt()).append(" documents, sha256 ")
-            .append(m.at("/dataset/sha256").asText().substring(0, 12)).append(")\n");
+            .append(m.at("/dataset/sha256").asText().length() > 12 ? m.at("/dataset/sha256").asText().substring(0, 12) : m.at("/dataset/sha256").asText()).append(")\n");
         sb.append("- Model: ").append(m.at("/model/name").asText()).append(", ").append(m.at("/model/digest").asText()).append(", ")
             .append(m.at("/model/quantization").asText()).append(", ").append(m.at("/model/runtime").asText()).append('\n');
         sb.append("- Prompt ").append(m.get("promptVersion").asText()).append(" (").append(m.get("promptSha256").asText(), 0, 12)

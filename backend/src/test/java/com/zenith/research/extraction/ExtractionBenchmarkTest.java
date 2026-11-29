@@ -229,7 +229,7 @@ class ExtractionBenchmarkTest {
             new ExpClaim("t-3", new Span("TITLE", 0, 20), Set.of("FACT"), Set.of("REGULATORY"), Set.of(), Set.of(), true)),
         List.of(new ExpSentiment("BTC", false, Set.of("NEGATIVE"), Set.of("NONE_REPORTED"), Set.of("NEGATIVE", "UNCLEAR")),
             new ExpSentiment("ETH", true, Set.of("NEUTRAL"), Set.of("NONE_REPORTED"), Set.of("UNCLEAR"))),
-        List.of(new ExpDecision("TRX", "CONFIRM")));
+        List.of(new ExpDecision("TRX", "CONFIRM")), "CRYPTO");
 
     @Test
     void claimMatchingIsOneToOneByOverlapWithTypeCategoryAndCoinRules() {
@@ -252,7 +252,7 @@ class ExtractionBenchmarkTest {
 
     @Test
     void inANonExhaustiveDocumentAnUnlabelledClaimIsNotAFalsePositive() {
-        Case open = new Case("o", null, List.of(), false, CASE.claims(), List.of(), List.of());
+        Case open = new Case("o", null, List.of(), false, CASE.claims(), List.of(), List.of(), "CRYPTO");
         var n = BenchmarkScorer.claims("x", open, List.of(new PredClaim(new Span("TEXT", 200, 240), "FACT", "OTHER", Set.of())));
         assertThat(n).containsEntry("x.unlabelled", 1L).doesNotContainKey("x.false_positive");
     }

@@ -97,7 +97,7 @@ class ExtractionBenchmarkGoldTest {
         c.putArray("coins");
         c.putArray("coinsOptional").add("BTC");
         ArrayNode s = d.putArray("sentiment");
-        ObjectNode row = s.addObject().put("coin", "BTC").put("optional", false).put("review", "PROPOSED");
+        ObjectNode row = s.addObject().put("id", id + "-s1").put("coin", "BTC").put("optional", false).put("review", claimReview);
         row.putArray("tone").add("POSITIVE");
         row.putArray("market").add("NONE_REPORTED");
         row.putArray("implication").add("POSITIVE");
@@ -143,11 +143,28 @@ class ExtractionBenchmarkGoldTest {
             assertThat(BenchmarkGold.gold(gold("APPROVED", "PROPOSED", "PROPOSED", doc, sha(doc)), c).cases()).isEmpty();
             Path uncertain = gold("APPROVED", "ACCEPTED", "UNCERTAIN", doc, sha(doc));
             assertThatThrownBy(() -> BenchmarkGold.gold(uncertain, c)).hasMessageContaining("UNCERTAIN");
-            var ds = BenchmarkGold.gold(gold("APPROVED", "ACCEPTED", "PROPOSED", doc, sha(doc)), c);
+            Path proposed = gold("APPROVED", "ACCEPTED", "PROPOSED", doc, sha(doc));
+            assertThatThrownBy(() -> BenchmarkGold.gold(proposed, c)).hasMessageContaining("is still PROPOSED");
+            var ds = BenchmarkGold.gold(gold("APPROVED", "ACCEPTED", "ACCEPTED", doc, sha(doc)), c);
             assertThat(ds.cases()).singleElement().satisfies(k -> {
                 assertThat(k.candidates()).extracting(ExtractionValidator.Candidate::symbol).containsExactly("BTC");
                 assertThat(k.claims()).singleElement().satisfies(x -> assertThat(x.coinsOptional()).containsExactly("BTC"));
             });
+        }
+    }
+
+    @Test
+    void rejectedItemsAreNotExpectedAndRelevanceIsLoaded() throws Exception {
+        Path g = gold("APPROVED", "ACCEPTED", "REJECTED", doc, sha(doc));
+        var root = (com.fasterxml.jackson.databind.node.ObjectNode) BenchmarkGold.JSON.readTree(g.toFile());
+        ((com.fasterxml.jackson.databind.node.ObjectNode) root.get("documents").get(0)).put("relevance", "NONE");
+        BenchmarkGold.JSON.writeValue(g.toFile(), root);
+        try (Connection c = readOnly()) {
+            var k = BenchmarkGold.gold(g, c).cases().get(0);
+            assertThat(k.claims()).isEmpty();
+            assertThat(k.sentiment()).isEmpty();
+            assertThat(k.relevance()).isEqualTo("NONE");
+            assertThat(k.segment()).isEqualTo("none");
         }
     }
 
@@ -169,7 +186,7 @@ class ExtractionBenchmarkGoldTest {
         };
         BenchmarkGold.Dataset ds;
         try (Connection c = readOnly()) {
-            ds = BenchmarkGold.gold(gold("APPROVED", "ACCEPTED", "PROPOSED", doc, sha(doc)), c);
+            ds = BenchmarkGold.gold(gold("APPROVED", "ACCEPTED", "ACCEPTED", doc, sha(doc)), c);
         }
 
         Path run = ExtractionBenchmark.run(ds, model, 2, Clock.fixed(Instant.parse("2026-11-29T09:00:00Z"), ZoneOffset.UTC), tmp.resolve("runs"), "x");
@@ -179,24 +196,5 @@ class ExtractionBenchmarkGoldTest {
         assertThat(r.get("accepted.claims.recall_core").asDouble()).isEqualTo(1.0);
         assertThat(r.get("accepted.claims.coin_accuracy").asDouble()).isEqualTo(1.0);
         assertThat(r.get("accepted.sentiment.emitted_coverage").asDouble()).isZero(); // the model gave none
-    }
-
-    @Test
-    void theReviewFileShowsEachLabelledPassageAndFlagsBrokenOffsets() throws Exception {
-        Path g = gold("DRAFT_AWAITING_REVIEW", "PROPOSED", "UNCERTAIN", doc, sha(doc));
-        Path out = tmp.resolve("review.md");
-        String status;
-        try (Connection c = readOnly()) {
-            status = BenchmarkReview.write(g, c, out);
-        }
-        assertThat(status).contains("Problems: none").contains("claim UNCERTAIN=1");
-        assertThat(Files.readString(out)).contains("| Alpha shipped version two on Monday. |").contains("do not")
-            .contains("tone: POSITIVE, evidence: \"Alpha shipped version two on Monday.\"");
-
-        String broken = Files.readString(g).replaceFirst("\"end\":36", "\"end\":9999");
-        Files.writeString(g, broken);
-        try (Connection c = readOnly()) {
-            assertThat(BenchmarkReview.write(g, c, out)).contains("offsets out of range");
-        }
     }
 }
