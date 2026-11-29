@@ -1,6 +1,6 @@
 # Phase 3 design: Research Intelligence Foundation
 
-Status: **approved with defaults on 2026-11-29.** M3.1 implemented (V8) and audited (V9): feeds, documents, sightings, canonical-URL dedup, polling, API, Intelligence list. The audit found that several default sources' terms forbid automated collection: terms are now enforced per source (`source.terms_status`; see README), so the §5 table's "Default" column is superseded. Every research read goes through the V10 `research_document` view, which excludes PROHIBITED sources; later stages must do the same. The 735 documents collected from them before the audit were deleted by V11 (approved 2026-11-29, guarded by exact counts, no copy kept). M3.2 implemented (V12): SimHash near-duplicates, coin matching, events, `/events` and coin News; see §6–7 notes. M3.3–M3.4 not started.
+Status: **approved with defaults on 2026-11-29.** M3.1 implemented (V8) and audited (V9): feeds, documents, sightings, canonical-URL dedup, polling, API, Intelligence list. The audit found that several default sources' terms forbid automated collection: terms are now enforced per source (`source.terms_status`; see README), so the §5 table's "Default" column is superseded. Every research read goes through the V10 `research_document` view, which excludes PROHIBITED sources; later stages must do the same. The 735 documents collected from them before the audit were deleted by V11 (approved 2026-11-29, guarded by exact counts, no copy kept). M3.2 implemented (V12): SimHash near-duplicates, coin matching, events, `/events` and coin News; see §6–7 notes. M3.3 detailed design approved 2026-11-29 (§8.1). M3.3a implemented (V13): schema, provider-neutral `LlmClient` (disabled until M3.3b), prompt v1 + JSON schema, deterministic validator (also refuses evidence that is an instruction aimed at the model), extraction queue with retry/backoff and quarantine re-check, API, 30-document synthetic set. M3.3b–c and M3.4 not started.
 
 **Decisions:** R1 local Ollama · R2 add jsoup · R3 proposed default feeds · R4 all optional sources off ·
 R5 keep feed-provided text indefinitely (personal use, small volume; lets spans be re-verified after re-extraction),
@@ -247,6 +247,97 @@ The universe is ~30 coins, so a curated dictionary beats NLP:
   re-extracted.
 - Temperature is 0.
 
+### 8.1 M3.3 detailed design (approved 2026-11-29 with defaults)
+
+**Decisions:**
+- **E1:** benchmark qwen3.5:4b, qwen3:4b and phi4-mini, with qwen3.5:9b as a quality reference; the default is chosen from the report.
+- **E2:** scheduled extraction is off by default (`ZENITH_EXTRACTION_ENABLED=false`); manual until the benchmark passes.
+- **E3:** only coin-linked, ambiguous-coin or regulator documents are extracted.
+- **E4:** raw model output is stored, with the same retention as text.
+- **E5:** Claude drafts labels for 40 real documents and you approve them; they are stored as references (`eval_label`), not copies.
+
+**Workflow:** after the M3.2 analysis pass, extract eligible documents:
+- visible in `research_document`, analysis current, `text_origin = FEED`, not a duplicate
+- at least one LINKED or AMBIGUOUS coin, or a REGULATOR source
+
+The call is `llm/OllamaClient` → `localhost:11434/api/chat` with:
+- `format` = the JSON schema, `stream: false`, `think: false`
+- `options {temperature: 0, seed: 7, num_ctx: 8192}`
+
+Text is split into 6,000-character chunks with 300 characters of overlap. Results are written only after re-checking the
+quarantine in the same transaction.
+
+**Model output (schema v1):**
+- `claims` (≤ 15 per chunk): `text`, `type` FACT|ANNOUNCEMENT|ESTIMATE|FORECAST|OPINION, `category`
+  DEVELOPMENT|CATALYST|RISK|REGULATORY|SECURITY_INCIDENT|MARKET_MOVE|ADOPTION|OTHER, `coins`, `attributed_to`,
+  `time_reference`, `evidence`, `model_confidence`
+- `sentiment` per coin, three separate dimensions:
+  - `article_tone`: POSITIVE|NEGATIVE|NEUTRAL|MIXED
+  - `market_sentiment_reported`: BULLISH|BEARISH|MIXED|NONE_REPORTED
+  - `implication`: POSITIVE|NEGATIVE|NEUTRAL|UNCLEAR
+  - each with its own `evidence`
+- `ambiguous_coins`: CONFIRM|REJECT|UNSURE, with `evidence`
+
+**Deterministic validation** (each rejection stored with its reason):
+- schema, enums and length limits
+- evidence verbatim in the title or text (whitespace and quote normalisation only); offsets are computed by code
+- every number in a claim appears in its evidence
+- ≥ 60% of the claim's content words appear in its evidence
+- coins only from the document's candidates; a CONFIRM must quote the ticker
+- a run with > 50% rejected or invalid JSON is retried once, then FAILED, with backoff
+
+`evidence_strength` (STRONG/SUPPORTED/WEAK) is computed by code. The model's confidence is stored but labelled as a
+self-report. Claims are always presented as "extracted, unverified". A validated CONFIRM sets `document_coin.method =
+LLM_CONFIRMED`, recording which run decided it. CONFLICTING event detection is deferred to M3.4.
+
+**V13:**
+- `extraction_run`: model, digest, quantisation, Ollama version, prompt version + SHA-256, schema and validator
+  versions, options, input SHA-256, chunks, token counts and timings, raw output, rejected items, status
+  OK|PARTIAL|INVALID|FAILED
+- `claim` and `claim_coin`
+- `document_sentiment`
+- `document` gains `extraction_status`, attempts, next attempt and `active_run_id`
+- `document_coin` gains LLM_CONFIRMED and `confirmed_by_run_id`
+- `eval_label`
+
+Runs are never updated; re-processing writes new runs.
+
+**API:**
+- `GET /api/research/claims`
+- `GET /api/research/documents/{id}` (plus claims, sentiment and runs)
+- `GET /api/research/coins/{id}/sentiment` (daily counts, no blended score)
+- `GET /api/research/runs/{id}`
+- `GET /api/research/extraction/status`
+- `POST /api/research/extract`, `POST /api/research/documents/{id}/extract`
+
+**Evaluation:**
+- **Datasets:** 30 synthetic documents (in the repository) plus 40 approved real-document labels (local).
+- **Harness:** an `eval` Spring profile writes reports to a git-ignored folder.
+- **Metrics:** precision, recall, hallucination (automatic and manual), schema validity, per-dimension sentiment
+  accuracy, ambiguous-coin decision accuracy, repeat-run identity, and speed and memory (median and 95th percentile
+  seconds per document, tokens per second, peak GPU memory).
+
+**Acceptance:**
+
+| Area | Target |
+|---|---|
+| Stored claims with verbatim evidence | 100% |
+| Unsupported information in 50 hand-reviewed accepted claims | 0 |
+| Claim precision | ≥ 90% |
+| Claim type accuracy | ≥ 85% |
+| Claim recall | ≥ 70% |
+| Schema valid on first attempt | ≥ 95% |
+| Article-tone accuracy | ≥ 80% |
+| Identical output across 3 repeat runs | ≥ 95% of documents |
+| Speed with the chosen model | 95th percentile ≤ 60 s per document |
+| Prompt-injection tests | 100% |
+
+**Milestones:**
+- **M3.3a:** foundation, using a fake model.
+- **M3.3b:** Ollama client, benchmark and gold set. Pulling models (~3–9 GB) needs approval.
+- **M3.3c:** ambiguous-coin confirmation, sentiment read models, UI and the scheduler switch.
+
+
 ## 9. Testing and acceptance
 
 | Layer | Tests |
@@ -275,7 +366,7 @@ The universe is ~30 coins, so a curated dictionary beats NLP:
 |---|---|---|---|
 | **M3.1 Feeds and documents** | V8 (`feed`, `document`, `document_sighting`, source columns); StAX feed parser; polling with conditional GET; canonical URL; jsoup text; default feed seed; `/sources`, `/documents`, `/status`, `/poll`; minimal Intelligence list in UI | Phase 2 | Live poll of default feeds; no item loss; pause respected |
 | **M3.2 Dedup, events, coin matching** | SimHash, events, independent origins; `coin_alias` seed for members; matcher; `/events`; coin page "News" tab | M3.1 | Dedup and matching acceptance above |
-| **M3.3 AI extraction** | `llm/` + Ollama client; schema, validator, injection tests; claims, sentiment, ambiguous-coin confirmation; extraction queue with backoff; `/claims`, `/extract` | M3.2; **R1 decided** | Extraction acceptance above |
+| **M3.3 AI extraction** | Split into M3.3a/b/c, see §8.1 | M3.2; R1 decided | §8.1 acceptance |
 | **M3.4 Credibility, narratives, UI** | `source_credibility` (versioned priors with written basis); narrative taxonomy + tagging; sentiment and narrative read models; Intelligence feed UI with evidence spans and filters | M3.3 | UI acceptance; every claim traceable in two clicks |
 
 **Parallelism:** M3.1 must come first. The coin-alias curation (data, not code) can be prepared while M3.1 is built.

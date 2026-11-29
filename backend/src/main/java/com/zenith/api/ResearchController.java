@@ -4,6 +4,7 @@ import com.zenith.research.ResearchAnalysis;
 import com.zenith.research.ResearchService;
 import com.zenith.research.ResearchService.PollReport;
 import com.zenith.research.ResearchStore;
+import com.zenith.research.extraction.ExtractionStore;
 import com.zenith.research.ResearchStore.DocumentView;
 import com.zenith.research.ResearchStore.Feed;
 import com.zenith.research.ResearchStore.SourceView;
@@ -35,10 +36,13 @@ class ResearchController {
     private final ResearchService research;
     private final ResearchAnalysis analysis;
     private final ResearchStore store;
+    private final ExtractionStore extraction;
     private final JdbcClient db;
     private final Clock clock;
 
-    ResearchController(ResearchService research, ResearchAnalysis analysis, ResearchStore store, JdbcClient db, Clock clock) {
+    ResearchController(ResearchService research, ResearchAnalysis analysis, ResearchStore store, ExtractionStore extraction, JdbcClient db,
+                       Clock clock) {
+        this.extraction = extraction;
         this.research = research;
         this.analysis = analysis;
         this.store = store;
@@ -65,10 +69,14 @@ class ResearchController {
         return store.documents(sourceType, sourceId, coinId, since(from), q, Math.clamp(limit, 1, 500));
     }
 
-    /** One document with its feed sightings and coin links, each with the matched text and its offset. */
+    /** The document detail (unchanged fields) plus its AI extraction: claims and sentiment of the active run, and every run. */
+    record DocumentResponse(@com.fasterxml.jackson.annotation.JsonUnwrapped ResearchStore.DocumentDetail detail,
+                            ExtractionStore.Extraction extraction) {}
+
+    /** One document with its feed sightings, coin links (matched text and offset) and extraction. */
     @GetMapping("/documents/{id}")
-    ResponseEntity<ResearchStore.DocumentDetail> document(@PathVariable long id) {
-        return ResponseEntity.of(store.document(id));
+    ResponseEntity<DocumentResponse> document(@PathVariable long id) {
+        return ResponseEntity.of(store.document(id).map(d -> new DocumentResponse(d, extraction.extraction(id).orElse(null))));
     }
 
     /** Events (one story across publishers), latest activity first. {@code coinId}: events about that coin. */

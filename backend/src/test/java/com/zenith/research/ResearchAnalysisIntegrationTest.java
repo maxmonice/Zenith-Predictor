@@ -60,7 +60,8 @@ class ResearchAnalysisIntegrationTest {
     @BeforeEach
     void reset() {
         // Not "truncate coin … cascade": feed.coin_id references coin, so that would empty the seeded feeds too.
-        db.sql("truncate document_coin, document_sighting, document, event, job_run restart identity").update();
+        db.sql("truncate eval_label, claim_coin, claim, document_sentiment, extraction_run, document_coin, document_sighting, document, "
+            + "event, job_run restart identity").update();
         db.sql("delete from universe_membership").update();
         db.sql("delete from coin_alias where alias = 'Firedancer'").update();
         db.sql("update feed set enabled = true, etag = null, last_modified = null, last_polled_at = null, consecutive_failures = 0, "
