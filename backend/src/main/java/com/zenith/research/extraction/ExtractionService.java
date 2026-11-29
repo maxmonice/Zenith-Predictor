@@ -71,7 +71,12 @@ public class ExtractionService {
         this.tx = tx;
         this.json = json;
         this.clock = clock;
-        this.options = Map.of("temperature", temperature, "seed", seed, "num_ctx", numCtx);
+        this.options = options(temperature, seed, numCtx);
+    }
+
+    /** The generation options as sent to the model and recorded with each run (defaults: 0, 7, 8192). */
+    static Map<String, Object> options(double temperature, int seed, int numCtx) {
+        return Map.of("temperature", temperature, "seed", seed, "num_ctx", numCtx);
     }
 
     public record DocumentOutcome(long documentId, String outcome, Long runId, boolean promoted, int claims, int sentiments, int rejected) {}
@@ -129,8 +134,8 @@ public class ExtractionService {
         ModelInfo model = llm.model(); // unavailable: stop before anything is recorded
 
         for (int attempt = 1; ; attempt++) {
-            Attempt a = attempt(doc, candidates);
-            boolean usable = a.error == null && a.allChunksAnswered && !tooManyRejected(a);
+            Attempt a = attempt(llm, json, options, clock, doc, candidates);
+            boolean usable = usable(a);
             boolean last = attempt >= MAX_ATTEMPTS || a.error != null;
             String status = usable ? "OK" : last ? "FAILED" : "INVALID";
             Instant next = usable || !last ? null : nextAttempt(documentId);
@@ -151,8 +156,11 @@ public class ExtractionService {
         }
     }
 
-    /** All chunks of one attempt, validated against the chunk each answer came from, merged deterministically. */
-    private static final class Attempt {
+    /**
+     * All chunks of one attempt, validated against the chunk each answer came from, merged deterministically. Package
+     * visible so the M3.3b benchmark runs exactly this code without the store.
+     */
+    static final class Attempt {
         final List<Object> raw = new ArrayList<>();
         final List<Rejection> rejected = new ArrayList<>();
         final List<Claim> claims = new ArrayList<>();
@@ -167,7 +175,14 @@ public class ExtractionService {
         Instant startedAt;
     }
 
-    private Attempt attempt(DocumentInput doc, List<Candidate> candidates) {
+    /** Whether production would keep this attempt (status OK): every chunk answered with valid JSON and at most half rejected. */
+    static boolean usable(Attempt a) {
+        return a.error == null && a.allChunksAnswered && !tooManyRejected(a);
+    }
+
+    /** One attempt over every chunk. Touches no database; throws {@link LlmUnavailableException} when the model is unreachable. */
+    static Attempt attempt(LlmClient llm, ObjectMapper json, Map<String, Object> options, Clock clock, DocumentInput doc,
+                           List<Candidate> candidates) {
         Attempt a = new Attempt();
         a.startedAt = clock.instant();
         ExtractionValidator validator = new ExtractionValidator(doc.title(), doc.text(), candidates);

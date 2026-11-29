@@ -12,3 +12,6 @@ backend/bin/
 # frontend
 frontend/node_modules/
 frontend/dist/
+
+# local model evaluation (gold labels, raw outputs, reports): never committed
+local-eval/

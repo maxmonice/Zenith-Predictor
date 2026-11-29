@@ -43,3 +43,13 @@ tasks.test {
     // -Xshare:off: class-data sharing is disabled by the agent anyway; this just silences the JVM's notice.
     jvmArgs("-javaagent:${mockitoAgent.asPath}", "-Xshare:off")
 }
+
+// M3.3b: local extraction benchmark (test classpath only; never part of the application jar).
+// ./gradlew benchmark --args="run --dataset synthetic"   (see ExtractionBenchmark for the other commands)
+tasks.register<JavaExec>("benchmark") {
+    group = "verification"
+    description = "Runs the local LLM extraction benchmark; outputs go to ../local-eval (git-ignored)."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "com.zenith.research.extraction.ExtractionBenchmark"
+    workingDir = rootDir.parentFile
+}
