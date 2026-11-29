@@ -1,6 +1,6 @@
 # Zenith Predictor — Crypto Intelligence Architecture
 
-Status: Phase 1 approved 2026-11-28; keyless provider revision approved 2026-11-29 (§2.1, §4). Phase 2: M2.1 done. M2.2 staged ingestion implemented and tested (V4–V6); initial universe populated and verified live on 2026-11-29 (29 members, §2.1.1). M2.3 candle ingestion implemented (V7, §2.1.2).
+Status: Phase 1 approved 2026-11-28; keyless provider revision approved 2026-11-29 (§2.1, §4). Phase 2: M2.1 done. M2.2 staged ingestion implemented and tested (V4–V6); initial universe populated and verified live on 2026-11-29 (29 members, §2.1.1). M2.3 candle ingestion implemented (V7, §2.1.2). M2.4 UI implemented: universe table, global panel, coin page with candlestick chart.
 Scope: one investor, personal, non-commercial use. Cryptocurrency only — no stocks, ETFs or forex anywhere in the system.
 
 > Zenith Predictor is a research tool, not licensed financial advice. It is designed to say "insufficient evidence" and "no attractive opportunities" often, and to measure its own accuracy publicly to its user.

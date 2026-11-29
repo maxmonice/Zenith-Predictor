@@ -501,4 +501,29 @@ class UniverseIntegrationTest {
             .andExpect(jsonPath("$[0].crossCheckSource").value("CoinLore"))
             .andExpect(jsonPath("$[0].crossCheckStatus").value("UNAVAILABLE"));
     }
+
+    // ------------------------------------------------------------------ M2.4: global panel
+
+    @Test
+    void globalPanelServesReportedFiguresAndDerivesOnlyMissingEthDominance() throws Exception {
+        mvc.perform(get("/api/universe/global").with(user("admin"))).andExpect(status().isNoContent());
+
+        service.discover();
+        mvc.perform(get("/api/universe/global").with(user("admin")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.btcDominance").value(55.5))
+            .andExpect(jsonPath("$.ethDominance").value(12.1))
+            .andExpect(jsonPath("$.ethDominanceBasis").value("REPORTED"))
+            .andExpect(jsonPath("$.source").value("CoinPaprika"));
+
+        now = now.plus(Duration.ofHours(1));
+        var g = global();
+        when(provider.global()).thenReturn(new GlobalRow(g.totalMcapUsd(), g.totalVolumeUsd(), g.btcDominance(), null, null, g.providerUpdatedAt()));
+        service.discover();
+        // ETH market cap 5e11 of 3e12 total in the same capture.
+        mvc.perform(get("/api/universe/global").with(user("admin")))
+            .andExpect(jsonPath("$.ethDominance").value(16.6667))
+            .andExpect(jsonPath("$.ethDominanceBasis").value("DERIVED"))
+            .andExpect(jsonPath("$.stablecoinMcapUsd").isEmpty());
+    }
 }

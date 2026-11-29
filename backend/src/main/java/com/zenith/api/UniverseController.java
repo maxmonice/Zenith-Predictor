@@ -56,6 +56,12 @@ class UniverseController {
         return universe.enrichmentStatus();
     }
 
+    /** Latest global market figures (total market cap, volume, BTC/ETH dominance) with their basis; 204 before the first discovery. */
+    @GetMapping("/global")
+    ResponseEntity<MarketStore.GlobalView> global() {
+        return universe.global().map(ResponseEntity::ok).orElse(ResponseEntity.noContent().build());
+    }
+
     /** Assets held back because their identity match was ambiguous; resolve by inserting a MANUAL coin_provider_ref. */
     @GetMapping("/identity-reviews")
     List<MarketStore.Review> identityReviews() {

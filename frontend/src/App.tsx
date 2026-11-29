@@ -1,9 +1,24 @@
+import { useEffect, useState } from 'react'
 import { useLogout, useMe } from './api/auth'
+import { CoinPage } from './pages/CoinPage'
 import { LoginPage } from './pages/LoginPage'
+import { UniversePage } from './pages/UniversePage'
+
+// Two views, so a hash route instead of a router dependency: #/ and #/coin/{id}.
+function useHashRoute(): string {
+  const [hash, setHash] = useState(window.location.hash)
+  useEffect(() => {
+    const on = () => setHash(window.location.hash)
+    window.addEventListener('hashchange', on)
+    return () => window.removeEventListener('hashchange', on)
+  }, [])
+  return hash
+}
 
 export default function App() {
   const me = useMe()
   const logout = useLogout()
+  const route = useHashRoute()
 
   if (me.isPending) return null
   if (me.isError) {
@@ -15,10 +30,11 @@ export default function App() {
   }
   if (!me.data) return <LoginPage />
 
+  const coin = /^#\/coin\/(\d+)$/.exec(route)
   return (
     <div className="min-h-screen">
       <header className="flex items-center justify-between border-b border-zinc-800 px-6 py-3">
-        <span className="font-semibold tracking-tight">Zenith Predictor</span>
+        <a href="#/" className="font-semibold tracking-tight">Zenith Predictor</a>
         <div className="flex items-center gap-4 text-sm text-zinc-400">
           <span>{me.data.username}</span>
           <button
@@ -30,7 +46,10 @@ export default function App() {
           </button>
         </div>
       </header>
-      <main className="p-6 text-zinc-400">Market data arrives in milestone M2.2.</main>
+      <main className="mx-auto max-w-7xl p-6">{coin ? <CoinPage coinId={Number(coin[1])} /> : <UniversePage />}</main>
+      <footer className="px-6 pb-6 text-xs text-zinc-500">
+        Market data powered by CoinPaprika. Candles from Coinbase and Binance. Personal, non-commercial use.
+      </footer>
     </div>
   )
 }

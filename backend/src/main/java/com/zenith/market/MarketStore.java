@@ -272,6 +272,32 @@ public class MarketStore {
             .update();
     }
 
+    /**
+     * Latest global snapshot of the primary source. ETH dominance the provider does not report is derived from the same
+     * capture's ETH market cap and labelled DERIVED; a figure that is neither reported nor derivable stays null.
+     */
+    public record GlobalView(OffsetDateTime capturedAt, OffsetDateTime retrievedAt, String source, BigDecimal totalMcapUsd,
+                             BigDecimal totalVolumeUsd, BigDecimal btcDominance, BigDecimal ethDominance, String ethDominanceBasis,
+                             BigDecimal stablecoinMcapUsd) {}
+
+    public Optional<GlobalView> latestGlobal(String primarySource) {
+        return db.sql("""
+            select g.captured_at, g.retrieved_at, s.name, g.total_mcap_usd, g.total_volume_usd, g.btc_dominance, g.eth_dominance,
+                   (select round(ms.market_cap_usd * 100 / g.total_mcap_usd, 4) from market_snapshot ms join coin c on c.id = ms.coin_id
+                     where ms.source_id = g.source_id and ms.captured_at = g.captured_at and c.symbol = 'ETH' and c.name = 'Ethereum'
+                       and ms.market_cap_usd is not null limit 1) as eth_derived,
+                   g.stablecoin_mcap_usd
+            from global_snapshot g join source s on s.id = g.source_id
+            where s.name = ? order by g.captured_at desc limit 1""")
+            .param(primarySource)
+            .query((rs, i) -> {
+                BigDecimal reported = rs.getBigDecimal(7), derived = rs.getBigDecimal(8);
+                return new GlobalView(rs.getObject(1, OffsetDateTime.class), rs.getObject(2, OffsetDateTime.class), rs.getString(3),
+                    rs.getBigDecimal(4), rs.getBigDecimal(5), rs.getBigDecimal(6), reported != null ? reported : derived,
+                    reported != null ? "REPORTED" : derived != null ? "DERIVED" : null, rs.getBigDecimal(9));
+            }).optional();
+    }
+
     // ---------------------------------------------------------------- candle mappings
 
     /** Primary external id → candle providers with an ACTIVE mapping. */

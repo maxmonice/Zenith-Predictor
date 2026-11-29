@@ -498,6 +498,10 @@ public class UniverseService {
         return store.universe(provider.providerKey(), provider.sourceName());
     }
 
+    public Optional<MarketStore.GlobalView> global() {
+        return store.latestGlobal(provider.sourceName());
+    }
+
     public List<MarketStore.Review> identityReviews() {
         return store.openReviews();
     }
