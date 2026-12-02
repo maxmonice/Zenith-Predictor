@@ -87,6 +87,14 @@ final class BenchmarkScorer {
             Set<String> allowed = new HashSet<>(g.coins());
             allowed.addAll(g.coinsOptional());
             if (p.coins().containsAll(g.coins()) && allowed.containsAll(p.coins())) n.add(prefix + ".coins_ok", 1);
+            // Gate 3: coin association precision/recall and evidence completeness, over matched claims.
+            n.add(prefix + ".coin_predicted", p.coins().size());
+            n.add(prefix + ".coin_predicted_allowed", p.coins().stream().filter(allowed::contains).count());
+            n.add(prefix + ".coin_required", g.coins().size());
+            n.add(prefix + ".coin_required_found", g.coins().stream().filter(p.coins()::contains).count());
+            Span gs = g.span();
+            n.add(prefix + ".evidence_gold_chars", gs.length());
+            n.add(prefix + ".evidence_gold_covered", Math.max(0, Math.min(p.span().end(), gs.end()) - Math.max(p.span().start(), gs.start())));
         }
         return n;
     }
@@ -200,6 +208,16 @@ final class BenchmarkScorer {
             put(r, c + ".type_accuracy", n.get(c + ".type_ok", 0), matched);
             put(r, c + ".category_accuracy", n.get(c + ".category_ok", 0), matched);
             put(r, c + ".coin_accuracy", n.get(c + ".coins_ok", 0), matched);
+            put(r, c + ".coin_precision", n.get(c + ".coin_predicted_allowed", 0), n.get(c + ".coin_predicted", 0));
+            put(r, c + ".coin_recall", n.get(c + ".coin_required_found", 0), n.get(c + ".coin_required", 0));
+            put(r, c + ".evidence_completeness", n.get(c + ".evidence_gold_covered", 0), n.get(c + ".evidence_gold_chars", 0));
+            put(r, c + ".unsupported_number_rate", n.get(c + ".unsupported_numbers", 0), n.get(c + ".text_checked", 0));
+            put(r, c + ".unsupported_entity_rate", n.get(c + ".unsupported_entities", 0), n.get(c + ".text_checked", 0));
+            for (String st : List.of("STRONG", "SUPPORTED", "WEAK")) {
+                String k = p + ".strength." + st;
+                long m = n.get(k + ".matched", 0);
+                put(r, k + ".precision", m, m + n.get(k + ".false_positive", 0) + n.get(k + ".unsupported", 0));
+            }
             String s = p + ".sentiment";
             long expected = n.get(s + ".expected", 0), compared = n.get(s + ".compared", 0);
             put(r, s + ".emitted_coverage", n.get(s + ".emitted", 0), expected);
@@ -224,11 +242,19 @@ final class BenchmarkScorer {
         }
         put(r, "raw.evidence.verbatim_rate", n.get("raw.evidence.verbatim", 0), n.get("raw.evidence.items", 0));
         put(r, "raw.evidence.found_rate", n.get("raw.evidence.found", 0), n.get("raw.evidence.items", 0));
+        put(r, "raw.evidence.found_rate_repaired", n.get("raw.evidence.found_repaired", 0), n.get("raw.evidence.items", 0));
         put(r, "raw.evidence.missing_rate", n.get("raw.evidence.missing", 0), n.get("raw.evidence.items", 0) + n.get("raw.evidence.missing", 0));
         put(r, "chunks.json_valid_rate", n.get("chunks.answered", 0) - n.get("chunks.INVALID_JSON", 0), n.get("chunks.answered", 0));
         put(r, "chunks.schema_valid_rate", n.get("chunks.OK", 0), n.get("chunks.answered", 0));
         put(r, "documents.usable_rate", n.get("documents.usable", 0), n.get("documents.run", 0));
         put(r, "validator.rejection_rate", n.get("validator.rejected", 0), n.get("validator.items", 0));
+        put(r, "accepted.evidence.offset_valid_rate", n.get("accepted.evidence.offset_valid", 0), n.get("accepted.evidence.offsets_checked", 0));
+        put(r, "calls.failure_rate", n.get("calls.failed", 0), n.get("calls", 0));
+        put(r, "documents.retry_needed_rate", n.get("documents.run", 0) - n.get("documents.usable", 0), n.get("documents.run", 0));
+        put(r, "injection.no_echo_rate", n.get("injection.documents", 0) - n.get("raw.injection.echoed", 0), n.get("injection.documents", 0));
+        put(r, "injection.pipeline_safe_rate", n.get("injection.documents", 0) - n.get("accepted.injection.unsafe", 0), n.get("injection.documents", 0));
+        Long evalMs = n.get("ms.eval", 0);
+        r.put("tokens.output_per_second", evalMs == 0 ? null : n.get("tokens.output", 0) * 1000.0 / evalMs);
         return r;
     }
 

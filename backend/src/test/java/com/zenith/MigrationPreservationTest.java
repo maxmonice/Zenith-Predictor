@@ -37,7 +37,7 @@ class MigrationPreservationTest {
             s.execute("insert into job_run (job_name, started_at, status) values ('universe-rebuild', now(), 'SUCCEEDED')");
         }
 
-        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(11); // V4 … V14
+        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(12); // V4 … V15
 
         try (Connection c = connect(); Statement s = c.createStatement()) {
             assertThat(one(s, "select count(*) from app_user")).isEqualTo("1");

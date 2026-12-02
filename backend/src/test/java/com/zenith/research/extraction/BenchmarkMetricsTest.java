@@ -183,6 +183,18 @@ class BenchmarkMetricsTest {
         assertThat(n).containsEntry("accepted.sentiment.unexpected_rows", 0L).containsEntry("accepted.sentiment.expected", 0L);
     }
 
+    @Test
+    void coinPrecisionRecallAndEvidenceCompletenessAreMeasuredOnMatchedClaims() {
+        ExpClaim g = new ExpClaim("g", new Span("TEXT", 0, 40), Set.of("FACT"), Set.of("MARKET_MOVE"), Set.of("BTC"), Set.of("ETH"), true);
+        Case c = crypto(true, List.of(g), List.of());
+        var n = BenchmarkScorer.claims("accepted.claims", c, List.of(new PredClaim(new Span("TEXT", 10, 50), "FACT", "MARKET_MOVE",
+            Set.of("ETH", "SOL"))));
+        var r = BenchmarkScorer.ratios(new Counts().addAll(n));
+        assertThat(r.get("accepted.claims.coin_precision")).isEqualTo(0.5);           // ETH allowed, SOL not
+        assertThat(r.get("accepted.claims.coin_recall")).isEqualTo(0.0);              // BTC required, missing
+        assertThat(r.get("accepted.claims.evidence_completeness")).isEqualTo(30.0 / 40); // 30 of the 40 gold characters covered
+    }
+
     // ------------------------------------------------------------------ empty subset
 
     @Test

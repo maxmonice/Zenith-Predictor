@@ -307,7 +307,7 @@ class ResearchMigrationTest {
             before = one(s, snapshot);
         }
 
-        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(2); // V13 + V14
+        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(3); // V13 + V14 + V15
 
         try (Connection c = connect(); Statement s = c.createStatement()) {
             assertThat(one(s, snapshot)).isEqualTo(before);
@@ -345,7 +345,41 @@ class ResearchMigrationTest {
             assertThat(one(s, "select count(*) from pg_trigger where tgname = 'document_active_run_guard'")).isEqualTo("1");
             assertThat(one(s, "select count(*) from pg_constraint where conname in ('document_sentiment_evidence_shape', "
                 + "'document_coin_confirmed_by_run_retired')")).isEqualTo("2");
-            assertThat(one(s, "select max(version::int) from flyway_schema_history where success")).isEqualTo("14");
+            assertThat(one(s, "select max(version::int) from flyway_schema_history where success")).isEqualTo("15");
+        }
+    }
+
+    @Test
+    void v14RunsUpgradeToV15UnchangedAndBecomeModelRunsWithNoRecordedCandidates() throws Exception {
+        flyway("14").migrate();
+        String before, claims;
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            v13Extraction(c, s);
+            before = one(s, V13_SNAPSHOT);
+            claims = one(s, "select string_agg(c.id || ':' || c.run_id || ':' || c.ordinal || ':' || c.text || ':' || c.span_start || ':' || c.span_end, ',' order by c.id) from claim c");
+            // The upgrade below must run over real data, or "unchanged" would mean nothing.
+            assertThat(before).isNotBlank().contains("extraction");
+            assertThat(Integer.parseInt(one(s, "select count(*) from extraction_run"))).isGreaterThan(0);
+            assertThat(Integer.parseInt(one(s, "select count(*) from claim"))).isGreaterThan(0);
+            assertThat(one(s, "select count(*) from information_schema.columns where table_name = 'extraction_run' and column_name in ('origin', 'candidates')")).isEqualTo("0");
+        }
+
+        assertThat(flyway(null).migrate().migrationsExecuted).isEqualTo(1); // V15
+
+        try (Connection c = connect(); Statement s = c.createStatement()) {
+            assertThat(one(s, V13_SNAPSHOT)).as("no run, claim, sentiment, match or document changed").isEqualTo(before);
+            assertThat(one(s, "select string_agg(c.id || ':' || c.run_id || ':' || c.ordinal || ':' || c.text || ':' || c.span_start || ':' || c.span_end, ',' order by c.id) from claim c"))
+                .isEqualTo(claims);
+            assertThat(one(s, "select count(*) from extraction_run where origin = 'MODEL' and derived_from_run_id is null and candidates is null"))
+                .isEqualTo(one(s, "select count(*) from extraction_run"));
+            assertThat(one(s, "select count(*) from pg_constraint where conname in ('extraction_run_derived_fk', 'extraction_run_origin_consistent', "
+                + "'extraction_run_derived_older', 'extraction_run_derived_candidates', 'extraction_run_id_document')")).isEqualTo("5");
+            assertThat(one(s, "select max(version::int) from flyway_schema_history where success")).isEqualTo("15");
+            // PostgreSQL enforces the provenance rules on that very data: no run is derived without a source, from itself, or from another document.
+            assertThatThrownBy(() -> s.execute("update extraction_run set origin = 'REVALIDATION'")).isInstanceOf(SQLException.class);
+            assertThatThrownBy(() -> s.execute("update extraction_run set derived_from_run_id = id")).isInstanceOf(SQLException.class);
+            assertThatThrownBy(() -> s.execute("update extraction_run set origin = 'REVALIDATION', derived_from_run_id = id, candidates = '[]'::jsonb"))
+                .isInstanceOf(SQLException.class);
         }
     }
 }

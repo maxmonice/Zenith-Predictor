@@ -72,13 +72,25 @@ class ExtractionController {
             message = e.getMessage();
         }
         return new Status(llm.getClass().getSimpleName(), model != null, model, message, ExtractionPrompt.VERSION,
-            ExtractionPrompt.SCHEMA_VERSION, ExtractionValidator.VERSION, store.status(ResearchAnalysis.VERSION, clock.instant()));
+            ExtractionPrompt.SCHEMA_VERSION, ExtractionValidator.fingerprint(), store.status(ResearchAnalysis.VERSION, clock.instant()));
     }
 
     /** Extracts up to {@code limit} due documents now. With no model reachable it stops and says why; nothing is marked failed. */
     @PostMapping("/extract")
     ExtractionService.Report extract(@RequestParam(defaultValue = "10") int limit) {
         return extraction.process(Math.clamp(limit, 1, 100));
+    }
+
+    /**
+     * Re-validates the stored model answers of documents whose active run was made under other validator, evidence or relevance
+     * rules (no model call). {@code dryRun} (the default) writes nothing and returns the per-document diff; with
+     * {@code dryRun=false} it applies it, unless the batch would remove more than {@code maxRemovalShare} of the current claims.
+     */
+    @PostMapping("/extraction/revalidate")
+    ExtractionService.RevalidationReport revalidate(@RequestParam(defaultValue = "50") int limit, @RequestParam(defaultValue = "true") boolean dryRun,
+                                                    @RequestParam(defaultValue = "0.10") double maxRemovalShare) {
+        if (!(maxRemovalShare >= 0 && maxRemovalShare <= 1)) throw new IllegalArgumentException("maxRemovalShare must be between 0 and 1");
+        return extraction.revalidate(Math.clamp(limit, 1, 500), dryRun, maxRemovalShare);
     }
 
     /** Re-extracts one document with the current prompt and model. A new run is written; earlier runs stay. */

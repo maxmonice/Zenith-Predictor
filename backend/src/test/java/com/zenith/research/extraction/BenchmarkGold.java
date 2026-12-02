@@ -103,6 +103,21 @@ final class BenchmarkGold {
             cases, List.of());
     }
 
+    /**
+     * The cases of one part of a split file ({"dev": [ids], "test": [ids]}); the dataset name records the part so runs on
+     * different parts are never confused.
+     */
+    static Dataset subset(Dataset ds, Path splitFile, String part) throws IOException {
+        JsonNode split = JSON.readTree(splitFile.toFile());
+        if (!split.has(part)) throw new IllegalArgumentException("split " + splitFile + " has no part " + part);
+        Set<String> ids = new HashSet<>();
+        split.get(part).forEach(x -> ids.add(x.asText()));
+        List<Case> cases = ds.cases().stream().filter(c -> ids.contains(c.id())).toList();
+        if (cases.size() != ids.size()) throw new IllegalStateException("split " + part + " names " + ids.size() + " documents, "
+            + cases.size() + " are in the dataset");
+        return new Dataset(ds.name() + "-" + part, ds.version(), ds.sha256(), cases, ds.skipped());
+    }
+
     // ------------------------------------------------------------------ gold
 
     /**

@@ -20,15 +20,40 @@ import java.util.stream.Collectors;
  */
 public final class ExtractionPrompt {
 
-    public static final String VERSION = "extraction-v2";
-    public static final String SCHEMA_VERSION = "2";
     static final int CHUNK_CHARS = 6000;
     static final int CHUNK_OVERLAP = 300;
 
-    public static final String SYSTEM = resource("prompts/extraction-v2.txt");
-    public static final String SCHEMA = resource("prompts/extraction-schema-v2.json");
-    /** Identifies the exact instructions + schema + user-message layout below. */
-    public static final String SHA256 = UrlCanonicalizer.sha256(SYSTEM + "\n" + SCHEMA + "\nuser-layout-1");
+    /** One versioned prompt: instructions and JSON schema. The user-message layout below is shared by all versions. */
+    public record Spec(String version, String schemaVersion, String system, String schema) {
+        /** Identifies the exact instructions + schema + user-message layout. */
+        public String sha256() {
+            return UrlCanonicalizer.sha256(system + "\n" + schema + "\nuser-layout-1");
+        }
+    }
+
+    public static final Spec V2 = new Spec("extraction-v2", "2", resource("prompts/extraction-v2.txt"),
+        resource("prompts/extraction-schema-v2.json"));
+    /** M3.3b prompt v3 (docs/M3.3B_PROMPT_V3_PLAN.md): evaluated by the benchmark only; not used by production. */
+    public static final Spec V3 = new Spec("extraction-v3", "3", resource("prompts/extraction-v3.txt"),
+        resource("prompts/extraction-schema-v3.json"));
+    /** M3.3b experiment: v3 plus one invented example appended, same schema; benchmark only. */
+    public static final Spec V3B = new Spec("extraction-v3b", "3", resource("prompts/extraction-v3b.txt"),
+        resource("prompts/extraction-schema-v3.json"));
+    /** The prompt production uses. It changes only with Gate 4 approval. */
+    public static final Spec CURRENT = V2;
+
+    public static final String VERSION = CURRENT.version();
+    public static final String SCHEMA_VERSION = CURRENT.schemaVersion();
+    public static final String SYSTEM = CURRENT.system();
+    public static final String SCHEMA = CURRENT.schema();
+    public static final String SHA256 = CURRENT.sha256();
+
+    /** A known prompt version by name ("extraction-v2", "v3", ...). */
+    public static Spec spec(String version) {
+        String v = version.startsWith("extraction-") ? version : "extraction-" + version;
+        for (Spec s : List.of(V2, V3, V3B)) if (s.version().equals(v)) return s;
+        throw new IllegalArgumentException("unknown prompt version " + version);
+    }
 
     private ExtractionPrompt() {}
 

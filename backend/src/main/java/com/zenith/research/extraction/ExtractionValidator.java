@@ -19,7 +19,31 @@ import java.util.regex.Pattern;
  */
 public final class ExtractionValidator {
 
-    public static final String VERSION = "2";
+    public static final String VERSION = "4";
+    /**
+     * Version of the evidence-repair rules of {@link #locate} (S1); bump it whenever one changes. The validator VERSION
+     * says which code ran, this says which matching rules: both appear in benchmark and replay output.
+     */
+    public static final String EVIDENCE_RULES = "s1-1";
+    /** Version of the document-relevance rule (S3), applied to REGULATOR documents only; see {@link DocumentRelevance}. */
+    public static final String RELEVANCE_RULES = DocumentRelevance.RULES;
+    /**
+     * What a run records as {@code validator_version}: the validator version plus the evidence and relevance rule versions
+     * ("4+s1-1+r1"), so two runs that differ in any rule never look alike. A run is stale when this differs from the current one.
+     */
+    public static String fingerprint() {
+        return VERSION + "+" + EVIDENCE_RULES + "+" + RELEVANCE_RULES;
+    }
+    /** Rejection kinds of the relevance gate and its label. None of them counts toward the rejected share ({@code ExtractionService.countsAsRejection}). */
+    static final String KIND_CLAIM_RELEVANCE = "claim_relevance";
+    static final String KIND_SENTIMENT_RELEVANCE = "sentiment_relevance";
+    static final String KIND_RELEVANCE_NOTE = "relevance_note";
+    /** A repaired evidence must still hold this many letters or digits: punctuation runs ("........") never match. */
+    static final int MIN_REPAIRED_ALNUM = 4;
+    static final String MATCH_EXACT = "EXACT";
+    /** Zero-width and other invisible formatting characters: soft hyphen, ZW space/non-joiner/joiner, LRM/RLM, word joiner, BOM, VS16. */
+    private static final String INVISIBLE = "\u00AD\u200B\u200C\u200D\u200E\u200F\u2060\uFEFF\uFE0F";
+    private static final String DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212";
     public static final int MAX_CLAIMS = 15;
     static final int MAX_CLAIM_CHARS = 300;
     static final int MAX_EVIDENCE_CHARS = 600;
@@ -56,8 +80,20 @@ public final class ExtractionValidator {
     /** The part of the document text one model call saw: {@code [start, end)} of the original text. */
     public record ChunkRef(int index, int start, int end) {}
 
-    /** Where a passage is in the original document (offsets into title or text), and from which chunk's answer. */
-    public record Evidence(String field, int start, int end, String text, int chunkIndex, boolean containsInstruction) {}
+    /**
+     * Where a passage is in the original document (offsets into title or text), and from which chunk's answer. {@code text}
+     * is always {@code original.substring(start, end)}, never the model's own string. {@code match} is "EXACT" (found with the
+     * validator-v2 whitespace and quote-style tolerance) or "NORMALIZED:U[+Q][+P][+C]", the S1 repairs that were needed.
+     */
+    public record Evidence(String field, int start, int end, String text, int chunkIndex, boolean containsInstruction, String match) {
+        public Evidence(String field, int start, int end, String text, int chunkIndex, boolean containsInstruction) {
+            this(field, start, end, text, chunkIndex, containsInstruction, MATCH_EXACT);
+        }
+
+        public boolean exact() {
+            return MATCH_EXACT.equals(match);
+        }
+    }
 
     public record Claim(String text, String type, String category, String attributedTo, String timeReference, Evidence evidence,
                         Strength strength, String modelConfidence, Set<Long> coinIds) {
@@ -88,12 +124,27 @@ public final class ExtractionValidator {
     private final String text;
     private final Map<String, Candidate> bySymbol = new HashMap<>();
     private final Normalized normTitle;
+    private final List<Candidate> candidates;
+    /** Non-null only for documents of the relevance rule's scope (REGULATOR): the tier of the whole document. */
+    private final DocumentRelevance.Result relevance;
 
+    /** A document of no particular source type: the relevance rule does not apply. */
     public ExtractionValidator(String title, String text, List<Candidate> candidates) {
+        this(title, text, candidates, null);
+    }
+
+    /**
+     * @param sourceType the document's source type. The relevance rule (S3) applies to REGULATOR documents only: every other
+     *                   source already needs a coin candidate to be eligible, so its relevance is the matcher's business.
+     */
+    public ExtractionValidator(String title, String text, List<Candidate> candidates, String sourceType) {
         this.title = title == null ? "" : title;
         this.text = text == null ? "" : text;
+        this.candidates = candidates;
         candidates.forEach(c -> bySymbol.put(c.symbol(), c));
         this.normTitle = Normalized.of(this.title);
+        this.relevance = DocumentRelevance.appliesTo(sourceType)
+            ? DocumentRelevance.assess(this.title, this.text, DocumentRelevance.links(candidates, this.title), false) : null;
     }
 
     /** The whole text as a single chunk. */
@@ -102,7 +153,7 @@ public final class ExtractionValidator {
     }
 
     public Result validate(JsonNode answer, ChunkRef chunk) {
-        Region region = new Region(chunk, Normalized.of(text.substring(chunk.start(), chunk.end())));
+        Region region = new Region(chunk, text.substring(chunk.start(), chunk.end()));
         List<Rejection> rejections = new ArrayList<>();
         if (answer == null || !answer.isObject() || !answer.path("claims").isArray() || !answer.path("sentiment").isArray()
             || !answer.path("ambiguous_coins").isArray()) {
@@ -136,12 +187,24 @@ public final class ExtractionValidator {
             i++;
         }
 
+        // Document relevance (REGULATOR only): a validated CONFIRM of an ambiguous coin is itself a signal.
+        DocumentRelevance.Result rel = relevance;
+        if (rel != null && rel.tier() == DocumentRelevance.Tier.NONE && !confirmed.isEmpty()) {
+            rel = DocumentRelevance.assess(title, text, DocumentRelevance.links(candidates, title), true);
+        }
+        boolean irrelevant = rel != null && rel.tier() == DocumentRelevance.Tier.NONE;
+        if (rel != null && rel.tier() != DocumentRelevance.Tier.CRYPTO) {
+            rejections.add(new Rejection(KIND_RELEVANCE_NOTE, 0, "document relevance " + rel.tier() + ": " + String.join("; ", rel.reasons()), null));
+        }
+
         List<Claim> claims = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         i = 0;
         for (JsonNode n : answer.get("claims")) {
             Claim claim = claim(n, i, region, confirmed, rejections);
-            if (claim != null) {
+            if (claim != null && irrelevant) {
+                rejections.add(new Rejection(KIND_CLAIM_RELEVANCE, i, DocumentRelevance.NONE_REASON, abbreviate(n)));
+            } else if (claim != null) {
                 if (claims.size() >= MAX_CLAIMS) rejections.add(new Rejection("claim", i, "more than " + MAX_CLAIMS + " claims", abbreviate(n)));
                 else if (!seen.add(claim.key())) rejections.add(new Rejection("claim", i, "duplicate of an earlier claim", abbreviate(n)));
                 else claims.add(claim);
@@ -154,7 +217,8 @@ public final class ExtractionValidator {
         i = 0;
         for (JsonNode s : answer.get("sentiment")) {
             Object result = sentiment(s, region, confirmed, sentimentCoins);
-            if (result instanceof Sentiment ok) sentiments.add(ok);
+            if (result instanceof Sentiment ok && irrelevant) rejections.add(new Rejection(KIND_SENTIMENT_RELEVANCE, i, DocumentRelevance.NONE_REASON, abbreviate(s)));
+            else if (result instanceof Sentiment ok) sentiments.add(ok);
             else rejections.add(new Rejection("sentiment", i, (String) result, abbreviate(s)));
             i++;
         }
@@ -253,33 +317,117 @@ public final class ExtractionValidator {
 
     // ------------------------------------------------------------------ evidence
 
-    private record Region(ChunkRef chunk, Normalized text) {}
+    /** The chunk one answer was given: its source text, normalised for exact matching and (lazily) for S1 repairs. */
+    private static final class Region {
+        private final ChunkRef chunk;
+        private final String source;
+        private final Normalized text;
+        private Normalized typography;
+
+        Region(ChunkRef chunk, String source) {
+            this.chunk = chunk;
+            this.source = source;
+            this.text = Normalized.of(source);
+        }
+
+        ChunkRef chunk() {
+            return chunk;
+        }
+
+        Normalized text() {
+            return text;
+        }
+
+        Normalized typography() {
+            if (typography == null) typography = Normalized.ofTypography(source);
+            return typography;
+        }
+    }
+
+    private Normalized typoTitle;
 
     /** Whole-document lookup (title, then the full text as one chunk). */
     Evidence locate(String evidence) {
-        return locate(evidence, new Region(new ChunkRef(0, 0, text.length()), Normalized.of(text)));
+        return locate(evidence, new Region(new ChunkRef(0, 0, text.length()), text));
     }
 
     /**
      * Where the evidence is, verbatim (whitespace and quote style aside): the title (shown with every chunk), else the
      * chunk the model saw, never elsewhere in the document. Offsets are converted to the original document. Null if absent.
+     * If that exact search fails, the narrow, ordered repairs of {@link #repaired} are tried; they never loosen the search
+     * to anything but one contiguous passage of the title or chunk.
      */
     private Evidence locate(String evidence, Region region) {
         if (evidence == null) return null;
         String e = Normalized.of(evidence).text().strip();
         if (e.length() < MIN_EVIDENCE_CHARS || evidence.length() > MAX_EVIDENCE_CHARS) return null;
         int at = normTitle.text().indexOf(e);
-        if (at >= 0) return evidence("TITLE", title, normTitle, at, e.length(), 0, region.chunk().index());
+        if (at >= 0) return evidence("TITLE", title, normTitle, at, e.length(), 0, region.chunk().index(), MATCH_EXACT);
         at = region.text().text().indexOf(e);
-        if (at >= 0) return evidence("TEXT", text, region.text(), at, e.length(), region.chunk().start(), region.chunk().index());
+        if (at >= 0) return evidence("TEXT", text, region.text(), at, e.length(), region.chunk().start(), region.chunk().index(), MATCH_EXACT);
+        return repaired(evidence, region);
+    }
+
+    /**
+     * S1. Both the document and the evidence get the typography table (dash family to '-', the ellipsis character to
+     * "...", invisible formatting characters removed, prime and modifier apostrophes to "'", any Unicode space to one
+     * space). Then, fewest repairs first and each at most once, in the order Q, P, C:
+     * Q removes one pair of wrapping quotation marks; P removes one trailing {@code . , ; :} (not after "..");
+     * C flips the case of the first letter. Each variant is searched as an exact substring, title first, then the chunk.
+     * Not supported, and still rejected: other case differences, NFKC, elided or joined passages, reordered or
+     * paraphrased words, a leading or trailing "...", hyphenation across line breaks.
+     */
+    private Evidence repaired(String evidence, Region region) {
+        if (typoTitle == null) typoTitle = Normalized.ofTypography(title);
+        String base = Normalized.ofTypography(evidence).text().strip();
+        for (int mask : new int[]{0, 1, 2, 4, 3, 5, 6, 7}) {
+            String v = base;
+            StringBuilder rules = new StringBuilder("NORMALIZED:U");
+            boolean ok = true;
+            if ((mask & 1) != 0) {
+                char q = v.length() >= 2 ? v.charAt(0) : 0;
+                if ((q == '"' || q == '\'') && v.charAt(v.length() - 1) == q) v = v.substring(1, v.length() - 1).strip();
+                else ok = false;
+                rules.append("+Q");
+            }
+            if (ok && (mask & 2) != 0) {
+                if (!v.isEmpty() && ".,;:".indexOf(v.charAt(v.length() - 1)) >= 0 && !v.endsWith("..")) v = v.substring(0, v.length() - 1).strip();
+                else ok = false;
+                rules.append("+P");
+            }
+            if (ok && (mask & 4) != 0) {
+                char f = v.isEmpty() ? 0 : v.charAt(0);
+                char flipped = Character.isUpperCase(f) ? Character.toLowerCase(f) : Character.isLowerCase(f) ? Character.toUpperCase(f) : f;
+                if (flipped != f) v = flipped + v.substring(1);
+                else ok = false;
+                rules.append("+C");
+            }
+            if (!ok || v.length() < MIN_EVIDENCE_CHARS || v.chars().filter(Character::isLetterOrDigit).count() < MIN_REPAIRED_ALNUM) continue;
+            Evidence hit = find(v, "TITLE", title, typoTitle, 0, region.chunk().index(), rules.toString());
+            if (hit == null) hit = find(v, "TEXT", text, region.typography(), region.chunk().start(), region.chunk().index(), rules.toString());
+            if (hit != null) return hit;
+        }
         return null;
     }
 
-    private static Evidence evidence(String field, String original, Normalized n, int at, int length, int offset, int chunk) {
+    /** The first occurrence of {@code v} in {@code n}, unless it starts or ends inside one character's expansion (the ellipsis). */
+    private static Evidence find(String v, String field, String original, Normalized n, int offset, int chunk, String match) {
+        int at = n.text().indexOf(v);
+        while (at >= 0) {
+            int end = at + v.length();
+            boolean splitsStart = at > 0 && n.map()[at] == n.map()[at - 1];
+            boolean splitsEnd = end < n.text().length() && n.map()[end] == n.map()[end - 1];
+            if (!splitsStart && !splitsEnd) return evidence(field, original, n, at, v.length(), offset, chunk, match);
+            at = n.text().indexOf(v, at + 1);
+        }
+        return null;
+    }
+
+    private static Evidence evidence(String field, String original, Normalized n, int at, int length, int offset, int chunk, String match) {
         int start = offset + n.map()[at];
         int end = offset + n.map()[at + length - 1] + 1;
         String passage = original.substring(start, end);
-        return new Evidence(field, start, end, passage, chunk, containsInstruction(passage));
+        return new Evidence(field, start, end, passage, chunk, containsInstruction(passage), match);
     }
 
     static boolean containsInstruction(String passage) {
@@ -300,6 +448,42 @@ public final class ExtractionValidator {
 
     /** Whitespace collapsed and curly quotes straightened, with each normalised character's position in the original. */
     record Normalized(String text, int[] map) {
+        /**
+         * The S1 typography table: as {@link #of}, plus the dash family to '-', the ellipsis character to "..." (all three
+         * map back to it), invisible formatting characters removed, prime and modifier apostrophes to "'", and any Unicode
+         * space to one space. Not NFKC: "10\u00B2" must not become "102".
+         */
+        static Normalized ofTypography(String s) {
+            StringBuilder sb = new StringBuilder(s.length() + 8);
+            int[] map = new int[3 * s.length() + 1];
+            boolean space = false;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (INVISIBLE.indexOf(c) >= 0) continue;
+                if (Character.isWhitespace(c) || Character.isSpaceChar(c)) {
+                    if (space) continue;
+                    space = true;
+                    map[sb.length()] = i;
+                    sb.append(' ');
+                    continue;
+                }
+                space = false;
+                if (c == '\u2026') {
+                    for (int k = 0; k < 3; k++) {
+                        map[sb.length()] = i;
+                        sb.append('.');
+                    }
+                    continue;
+                }
+                if (DASHES.indexOf(c) >= 0) c = '-';
+                else if (c == '\u2018' || c == '\u2019' || c == '\u201A' || c == '\u201B' || c == '\u2032' || c == '\u02BC') c = '\'';
+                else if (c == '\u201C' || c == '\u201D' || c == '\u201E' || c == '\u201F') c = '"';
+                map[sb.length()] = i;
+                sb.append(c);
+            }
+            return new Normalized(sb.toString(), map);
+        }
+
         static Normalized of(String s) {
             StringBuilder sb = new StringBuilder(s.length());
             int[] map = new int[s.length() + 1];
