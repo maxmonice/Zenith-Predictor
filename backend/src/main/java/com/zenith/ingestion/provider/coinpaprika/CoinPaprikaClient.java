@@ -119,7 +119,7 @@ public class CoinPaprikaClient implements MarketDataProvider {
         } catch (ProviderUnavailableException e) {
             if (budget != null && e.getCause() != null) { // null cause = our own budget refusal, not the provider
                 Duration d = e.retryAfter() != null && e.retryAfter().compareTo(Duration.ZERO) > 0 ? e.retryAfter() : DEFAULT_BLOCK;
-                budget.block(d, e.getMessage());
+                budget.block(d, com.zenith.research.UrlRedaction.redactIn(e.getMessage()));
             }
             throw e;
         }

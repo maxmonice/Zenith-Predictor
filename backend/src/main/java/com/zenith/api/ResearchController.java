@@ -8,6 +8,7 @@ import com.zenith.research.extraction.ExtractionStore;
 import com.zenith.research.ResearchStore.DocumentView;
 import com.zenith.research.ResearchStore.Feed;
 import com.zenith.research.ResearchStore.SourceView;
+import com.zenith.research.FeedHostPolicy;
 import com.zenith.research.FeedUrlGuard;
 import com.zenith.research.UrlCanonicalizer;
 import org.springframework.beans.factory.annotation.Value;
@@ -42,11 +43,11 @@ class ResearchController {
     private final JdbcClient db;
     private final Clock clock;
 
-    @Value("${zenith.research.allow-private-feed-hosts:false}")
-    private boolean allowPrivateFeedHosts;
+    private final FeedHostPolicy feedHosts;
 
     ResearchController(ResearchService research, ResearchAnalysis analysis, ResearchStore store, ExtractionStore extraction, JdbcClient db,
-                       Clock clock) {
+                       Clock clock, FeedHostPolicy feedHosts) {
+        this.feedHosts = feedHosts;
         this.extraction = extraction;
         this.research = research;
         this.analysis = analysis;
@@ -150,7 +151,7 @@ class ResearchController {
         if (ResearchStore.hostBlocked(f.url(), store.prohibitedHosts())) {
             throw new IllegalArgumentException("That host belongs to a source whose terms prohibit automated collection");
         }
-        if (!allowPrivateFeedHosts) FeedUrlGuard.check(f.url());
+        FeedUrlGuard.check(f.url().trim(), feedHosts);
         long sourceId = source.id();
         int minutes = f.pollMinutes() == null ? 30 : validInterval(f.pollMinutes());
         long id = store.addFeed(sourceId, f.kind(), f.url().trim(), f.coinId(), minutes);
@@ -174,7 +175,7 @@ class ResearchController {
 
     @ExceptionHandler(IllegalArgumentException.class)
     ResponseEntity<Map<String, String>> badRequest(IllegalArgumentException e) {
-        return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        return ResponseEntity.badRequest().body(Map.of("error", com.zenith.research.UrlRedaction.redactIn(e.getMessage())));
     }
 
     @ExceptionHandler({DuplicateKeyException.class, org.springframework.dao.DataIntegrityViolationException.class})

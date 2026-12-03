@@ -1,7 +1,7 @@
 # Zenith Predictor — Crypto Intelligence Architecture
 
 Status: Phase 1 approved 2026-11-28; keyless provider revision approved 2026-11-29 (§2.1, §4). Phase 3 design approved 2026-11-29 (docs/PHASE3_DESIGN.md); M3.1 implemented (V8). Phase 2: M2.1 done. M2.2 staged ingestion implemented and tested (V4–V6); initial universe populated and verified live on 2026-11-29 (29 members, §2.1.1). M2.3 candle ingestion implemented (V7, §2.1.2). M2.4 UI implemented: universe table, global panel, coin page with candlestick chart.
-**Current state (migration V15, commit 3fb15db on branch m3.3b-gate2):** Phase 3 is implemented through M3.3b (V8–V15: feeds, documents, events, coin matching, extraction foundation, re-validation); AI extraction is disabled in production (`DisabledLlmClient`). This document is the rev 2 design and is not rewritten milestone by milestone: where it differs from the code, the notes marked *Current state* or *Superseded* below and docs/PHASE3_DESIGN.md (authoritative for Phase 3) apply.
+**Current state (migration V15; M3.3b committed as 3fb15db on branch m3.3b-gate2, which is pushed but not merged to main):** Phase 3 is implemented through M3.3b (V8–V15: feeds, documents, events, coin matching, extraction foundation, re-validation); AI extraction is disabled in production (`DisabledLlmClient`). This document is the rev 2 design and is not rewritten milestone by milestone: where it differs from the code, the notes marked *Current state* or *Superseded* below and docs/PHASE3_DESIGN.md (authoritative for Phase 3) apply.
 Scope: one investor, personal, non-commercial use. Cryptocurrency only — no stocks, ETFs or forex anywhere in the system.
 
 > Zenith Predictor is a research tool, not licensed financial advice. It is designed to say "insufficient evidence" and "no attractive opportunities" often, and to measure its own accuracy publicly to its user.
@@ -97,7 +97,7 @@ The free CoinPaprika plan allows about 60 requests/hour per IP, so the universe 
 - **Other errors:** only that part is marked FAILED, with backoff (15 min doubling, up to 24 h) and retried alone.
 - **Discovery failure:** no cycle is created, and the next tick retries when the budget allows.
 - **Cycle lifecycle (V6):** a new discovery supersedes the open cycle (`SUPERSEDED`, `superseded_at`) in the same transaction, under a PostgreSQL advisory lock; a partial unique index allows only one `ENRICHING` cycle per provider. A superseded cycle is never marked `COMPLETE`.
-- **Pause:** `ZENITH_INGESTION_PAUSED=true` (default) stops scheduled provider calls; queued work stays as it is and continues when unpaused.
+- **Pause:** `ZENITH_INGESTION_PAUSED=true` (default) stops scheduled provider calls and feed polling; queued work stays as it is and continues when unpaused. `ZENITH_ANALYSIS_PAUSED` (default `false`) is independent: stored documents are analysed (database only) while ingestion is paused.
 
 **Price-data status:** `priceDataStatus` in `GET /api/universe` is `AVAILABLE` when a member has an ACTIVE verified Coinbase/Binance mapping, else `UNAVAILABLE`. It is separate from eligibility: a verified member can have no price data, and later resolution (M2.3) can change it without touching membership. No mapping is ever invented.
 
@@ -161,6 +161,8 @@ The free CoinPaprika plan allows about 60 requests/hour per IP, so the universe 
 ---
 
 ## 3. Architecture decisions (retained, with crypto notes)
+
+> **Current state (2026-12-03):** design intent. Not in the code today: ta4j, Apache Commons Math, Caffeine and Lightweight Charts (the candlestick chart is hand-built SVG, `frontend/src/components/CandleChart.tsx`), and no Claude or OpenAI client. The only scheduled job is the single 5-minute `MarketJobs` tick, which skips acquisition while `ZENITH_INGESTION_PAUSED=true` (the default) and still runs the database-only research analysis unless `ZENITH_ANALYSIS_PAUSED=true`.
 
 | Decision | Chosen | Why |
 |---|---|---|
@@ -270,6 +272,8 @@ Coin identity: our `coin.id` is internal; `coin_provider_ref` maps it to each pr
 
 ## 5. Information flow: source → recommendation
 
+> **Current state (2026-12-03):** only steps 1-4 exist for documents (near-duplicates use SimHash, not MinHash), plus a manual, disabled-by-default step 5 that uses a local Ollama model and a FACT|ANNOUNCEMENT|ESTIMATE|FORECAST|OPINION schema (docs/PHASE3_DESIGN.md §8). Steps 6-12 are Phase 4-6 design; no Haiku or Sonnet call exists.
+
 ```
 1. INGEST      Scheduled jobs pull market snapshots, candles, global, venues, on-chain, documents.
                Every row: source_id, provider timestamp, retrieved_at.
@@ -352,6 +356,9 @@ universe_membership (coin_id, valid_from, valid_to null, rule_version, reason)
 ```
 
 ### 8.2 Market
+
+> **Current state:** `daily_candle.volume_usd` holds base volume x close in the market's quote asset, which is USDT for Binance (`CandleStore.save`); the API calls it `volumeQuote`. `usd_php_rate` and `market_snapshot.price_php` exist (V1) but nothing reads or writes them. Migrations are frozen, so the name stays.
+
 ```
 daily_candle      (coin_id, day, open null, high null, low null, close, volume_usd,
                    source_id, retrieved_at, quality FULL|CLOSE_ONLY|DISAGREEMENT)
@@ -377,6 +384,9 @@ onchain_metric    (coin_id, day, metric EXCHANGE_NETFLOW|EXCHANGE_INFLOW|EXCHANG
 ```
 
 ### 8.4 Research
+
+> **Superseded (current state):** the implemented research schema is V8 and V12-V15 (docs/PHASE3_DESIGN.md §3, §8.1, §8.2). There is no `creator` table, no `document.body`, `minhash` or `creator_id`, and no `document_coin.relevance`; `claim` has `claim_type` FACT|ANNOUNCEMENT|ESTIMATE|FORECAST|OPINION, not SPECULATION.
+
 ```
 creator           (id, source_id, handle, platform, specialty, discloses_holdings,
                    conflict_notes, verifiability VERIFIABLE|VAGUE|UNKNOWN)

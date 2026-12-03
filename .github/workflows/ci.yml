@@ -2,10 +2,14 @@ name: ci
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: backend
@@ -17,11 +21,26 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
+      # Testcontainers classes skip silently without Docker; fail early instead of a false green.
+      - run: docker info
       # gradlew is committed without the executable bit; Testcontainers uses the runner's Docker.
       - run: bash gradlew build
+      # Runs after failures too; its own failure only adds a red step, a test failure above stays red.
+      - name: Check skipped tests
+        if: always()
+        working-directory: .
+        run: python3 .github/scripts/check-skips.py backend
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: backend-test-reports
+          path: |
+            backend/build/reports/tests
+            backend/build/test-results
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend

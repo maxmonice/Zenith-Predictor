@@ -52,7 +52,7 @@ public final class PacedHttp {
     public synchronized <T> T get(Class<T> type, String uri, Object... vars) {
         return withRetries(() -> {
             T body = http.get().uri(uri, vars).headers(headers).retrieve().body(type);
-            if (body == null) throw new IllegalStateException("Empty response for " + uri);
+            if (body == null) throw new IllegalStateException("Empty response for " + com.zenith.research.UrlRedaction.redact(uri));
             return body;
         });
     }

@@ -26,11 +26,11 @@ public final class UrlCanonicalizer {
         try {
             u = base == null ? new URI(link.trim()) : new URI(base).resolve(link.trim());
         } catch (URISyntaxException | IllegalArgumentException e) {
-            throw new IllegalArgumentException("Malformed URL: " + link, e);
+            throw new IllegalArgumentException("Malformed URL: " + UrlRedaction.redact(link), e);
         }
         String scheme = u.getScheme() == null ? null : u.getScheme().toLowerCase(Locale.ROOT);
         if (!"http".equals(scheme) && !"https".equals(scheme) || u.getHost() == null) {
-            throw new IllegalArgumentException("Not an http(s) URL: " + link);
+            throw new IllegalArgumentException("Not an http(s) URL: " + UrlRedaction.redact(link));
         }
         String host = u.getHost().toLowerCase(Locale.ROOT);
         if (host.startsWith("www.")) host = host.substring(4);
@@ -54,7 +54,7 @@ public final class UrlCanonicalizer {
         String fragment = u.getRawFragment();
         String route = fragment != null && (fragment.startsWith("/") || fragment.startsWith("!")) ? "#" + fragment : "";
         if (path.equals("/") && params.isEmpty() && route.isEmpty()) {
-            throw new IllegalArgumentException("Links to the site root, not to an article: " + link);
+            throw new IllegalArgumentException("Links to the site root, not to an article: " + UrlRedaction.redact(link));
         }
         // Scheme is folded to https: the same article is often linked over both.
         return "https://" + host + (defaultPort ? "" : ":" + port) + path + (params.isEmpty() ? "" : "?" + String.join("&", params)) + route;

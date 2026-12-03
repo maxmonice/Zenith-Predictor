@@ -42,7 +42,23 @@ tasks.test {
     useJUnitPlatform()
     // -Xshare:off: class-data sharing is disabled by the agent anyway; this just silences the JVM's notice.
     jvmArgs("-javaagent:${mockitoAgent.asPath}", "-Xshare:off")
+    // Runs in its own JVM below (it needs a JVM that has not resolved the test host yet).
+    filter { excludeTestsMatching("*FeedFetcherSecurityTest.f10ControlWithoutAPinTheValidatedServerIsNotReached") }
 }
+
+// Feed address-pinning negative control: without a pin the JVM resolver answers for "localhost". Part of `check`, so `gradlew build` runs it.
+val pinControl = tasks.register<Test>("pinControl") {
+    group = "verification"
+    description = "Runs the feed pin-control test alone in a fresh JVM."
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    useJUnitPlatform()
+    jvmArgs("-javaagent:${mockitoAgent.asPath}", "-Xshare:off")
+    systemProperty("feed.pin.control", "true")
+    filter { includeTestsMatching("*FeedFetcherSecurityTest.f10ControlWithoutAPinTheValidatedServerIsNotReached") }
+    shouldRunAfter(tasks.test)
+}
+tasks.check { dependsOn(pinControl) }
 
 // M3.3b: local extraction benchmark (test classpath only; never part of the application jar).
 // ./gradlew benchmark --args="run --dataset synthetic"   (see ExtractionBenchmark for the other commands)

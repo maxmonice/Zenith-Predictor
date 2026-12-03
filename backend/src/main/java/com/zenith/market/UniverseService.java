@@ -165,7 +165,7 @@ public class UniverseService {
                     done += outcome[0];
                     failed += outcome[1];
                 } catch (ProviderUnavailableException e) {
-                    stopped = "provider unavailable: " + e.getMessage();
+                    stopped = "provider unavailable: " + com.zenith.research.UrlRedaction.redactIn(e.getMessage());
                     break;
                 }
                 tx.executeWithoutResult(s -> evaluate(cycle.id(), LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC)));
@@ -204,7 +204,7 @@ public class UniverseService {
             } catch (ProviderUnavailableException e) {
                 throw e;
             } catch (RuntimeException e) {
-                enrichment.markFailed(a.provider(), a.externalId(), "metadata", e.getMessage(), clock.instant(), a.attempts());
+                enrichment.markFailed(a.provider(), a.externalId(), "metadata", com.zenith.research.UrlRedaction.redactIn(e.getMessage()), clock.instant(), a.attempts());
                 return new int[]{0, 1};
             }
             Instant at = clock.instant();
@@ -245,7 +245,7 @@ public class UniverseService {
             } catch (ProviderUnavailableException e) {
                 throw e;
             } catch (RuntimeException e) {
-                enrichment.markFailed(a.provider(), a.externalId(), "venues", e.getMessage(), clock.instant(), a.attempts());
+                enrichment.markFailed(a.provider(), a.externalId(), "venues", com.zenith.research.UrlRedaction.redactIn(e.getMessage()), clock.instant(), a.attempts());
                 return new int[]{done, 1};
             }
             Instant at = clock.instant();
@@ -272,7 +272,7 @@ public class UniverseService {
                 } catch (ProviderUnavailableException e) {
                     throw e;
                 } catch (RuntimeException e) {
-                    enrichment.markFailed(a.provider(), a.externalId(), "volume", e.getMessage(), clock.instant(), a.attempts());
+                    enrichment.markFailed(a.provider(), a.externalId(), "volume", com.zenith.research.UrlRedaction.redactIn(e.getMessage()), clock.instant(), a.attempts());
                     return new int[]{done, 1};
                 }
             }
@@ -488,7 +488,7 @@ public class UniverseService {
         } catch (JobBusyException e) {
             log.info("Universe {} skipped: another market job is running", what);
         } catch (RuntimeException e) {
-            log.warn("Universe {} deferred: {}", what, e.getMessage());
+            log.warn("Universe {} deferred: {}", what, com.zenith.research.UrlRedaction.redactIn(e.getMessage()));
         }
     }
 
@@ -561,7 +561,7 @@ public class UniverseService {
         try {
             return new CrossCheckFetch(crossCheck.top(CROSS_CHECK_DEPTH), null);
         } catch (RuntimeException e) {
-            return new CrossCheckFetch(null, e.getMessage());
+            return new CrossCheckFetch(null, com.zenith.research.UrlRedaction.redactIn(e.getMessage()));
         }
     }
 
