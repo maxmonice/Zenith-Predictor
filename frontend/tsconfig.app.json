@@ -22,5 +22,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "files": ["./src/App.tsx", "./src/format.ts", "./src/main.tsx", "./src/api/auth.ts", "./src/api/client.ts", "./src/api/extraction.ts", "./src/api/market.ts", "./src/api/research.ts", "./src/components/Badge.tsx", "./src/components/CandleChart.tsx", "./src/components/ExtractionSection.tsx", "./src/components/ExtractionView.ts", "./src/extraction.ts", "./src/pages/CoinPage.tsx", "./src/pages/IntelligencePage.tsx", "./src/pages/LoginPage.tsx", "./src/pages/UniversePage.tsx"]
 }

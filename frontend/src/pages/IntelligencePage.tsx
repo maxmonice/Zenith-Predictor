@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useDocuments, useResearchSources, useResearchStatus, type ResearchDocument, type SourceType, type TermsStatus } from '../api/research'
 import { Badge } from '../components/Badge'
+import { ExtractionSection } from '../components/ExtractionSection'
 import { utcDateTime } from '../format'
 
 const TYPES: { value: SourceType | ''; label: string }[] = [
@@ -91,15 +92,16 @@ function DocumentRow({ d }: { d: ResearchDocument }) {
           <Badge tone="good" title="Independent publishers covering this story">{d.eventSources} sources</Badge>
         )}
       </div>
-      <h2 className="mt-1 text-sm font-medium text-zinc-100">
+      <h2 className="mt-1 break-words text-sm font-medium text-zinc-100">
         {href ? (
           <a href={href} target="_blank" rel="noopener noreferrer" className="hover:underline">{d.title}</a>
         ) : (
           d.title
         )}
       </h2>
-      {d.excerpt && <p className="mt-1 line-clamp-2 text-sm text-zinc-400">{d.excerpt}</p>}
+      {d.excerpt && <p className="mt-1 line-clamp-2 break-words text-sm text-zinc-400">{d.excerpt}</p>}
       <CoinChips coins={d.coins} />
+      <ExtractionSection documentId={d.id} />
       {d.textOrigin === 'NONE' && <p className="mt-1 text-xs text-zinc-500">Headline only (publisher content not stored).</p>}
     </li>
   )

@@ -211,7 +211,7 @@ class ExtractionIntegrationTest {
             .andExpect(jsonPath("$.extraction.runs[0].active").value(true));
         long runId = Long.parseLong(row("select id::text from extraction_run where document_id = ?", id));
         mvc.perform(get("/api/research/runs/" + runId).with(user("admin")))
-            .andExpect(jsonPath("$.raw_output[0].claims.length()").value(2))
+            .andExpect(jsonPath("$.rawOutput[0].claims.length()").value(2))
             .andExpect(jsonPath("$.options.seed").value(7));
     }
 

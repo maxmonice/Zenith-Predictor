@@ -55,7 +55,7 @@ class ExtractionController {
     }
 
     @GetMapping("/runs/{id}")
-    ResponseEntity<Map<String, Object>> run(@PathVariable long id) {
+    ResponseEntity<ExtractionStore.RunDetail> run(@PathVariable long id) {
         return ResponseEntity.of(store.run(id));
     }
 

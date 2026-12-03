@@ -1,6 +1,6 @@
 # Zenith Predictor
 
-Crypto research and investment-intelligence platform. Architecture and roadmap: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Crypto research and investment-intelligence platform. Operations: [docs/RUNBOOK.md](docs/RUNBOOK.md). Architecture and roadmap: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); Phase 3 (research) design: [docs/PHASE3_DESIGN.md](docs/PHASE3_DESIGN.md).
 
 ## Requirements
 
@@ -20,6 +20,10 @@ cd frontend; npm install; npm run dev # http://localhost:5173 (proxies /api to :
 ## Web UI
 
 After signing in (`npm run dev` in `frontend`, then http://localhost:5173): the universe table (rank, price, market cap, FDV, circulating supply with its basis, 24h volume, snapshot time, and badges for stale snapshots older than 36 hours, unverified members, missing price data or stale candles), a global market panel, and a page per coin (`#/coin/{id}`) with a daily candlestick chart (30D/90D/180D/1Y, hover or arrow-key readout, table view).
+
+An **Intelligence** page (`#/intelligence`, linked in the header) lists collected research documents, filterable by source type (news, official, regulator) with a search over titles and excerpts.
+
+**Frontend build note:** `frontend/tsconfig.app.json` lists source files explicitly (`files`, not `include`) because the frontend files are cloud-sync placeholders that TypeScript skips when globbing. When you add a file under `frontend/src`, add it to `files`, or `npm run build` will not see it.
 
 ## Market data
 
@@ -64,11 +68,16 @@ Zenith reads public RSS/Atom feeds (news, official project feeds, SEC press rele
 - `GET /api/research/documents?sourceType=&q=&from=YYYY-MM-DD&limit=`: newest first (default: last 7 days).
 - `GET /api/research/events?coinId=&from=` and `/events/{id}`: one row per story across publishers, with independent-source count and status (CONFIRMED: two or more publishers, a regulator, or the project's own feed). `GET /api/research/documents?coinId=` returns only documents LINKED to the coin; `/documents/{id}` shows each coin link with the matched text and offset.
 - `POST /api/research/analyze` / `POST /api/research/reanalyze`: run the deduplication and coin-matching pass now (it also runs after each poll and in the scheduler; database only). Re-analysis applies alias or universe changes; existing event memberships are kept. Ambiguous mentions (a ticker that is also a word, like LINK or DOGE) are never counted as coverage.
-- AI extraction (M3.3, local model; **no model is configured yet**, so extraction waits): `GET /api/research/claims?coinId=&category=&type=` (claims from each document's active run, always labelled `EXTRACTED_UNVERIFIED`, each with verbatim evidence, document offsets, chunk index, a strength computed by code, an instruction-text flag, the run status and the model and prompt that produced it), `GET /api/research/runs/{id}` (full run record, including raw model output and every rejection with its reason), `GET /api/research/extraction/status`, `POST /api/research/extract?limit=` and `POST /api/research/documents/{id}/extract`. `GET /api/research/documents/{id}` also returns `extraction`: `state` (PENDING, NOT_ELIGIBLE, COMPLETE, PARTIAL or FAILED), the active run and the latest attempt reported separately, claims, sentiment with one evidence passage per dimension, and AI coin decisions (kept apart from the matcher's links, reversible). A failed re-extraction never hides an earlier successful result.
+- AI extraction (M3.3, local model; **no model is configured yet**, so extraction waits): `GET /api/research/claims?coinId=&category=&type=` (claims from each document's active run, always labelled `EXTRACTED_UNVERIFIED`, each with verbatim evidence, document offsets, chunk index, a strength computed by code, an instruction-text flag, the run status, the model, prompt and schema/validator versions that produced it), `GET /api/research/runs/{id}` (full run record as a typed camelCase object, including schema and validator versions, raw model output and every rejection with its reason), `GET /api/research/extraction/status`, `POST /api/research/extract?limit=` and `POST /api/research/documents/{id}/extract`. `GET /api/research/documents/{id}` also returns `extraction`: `state` (PENDING, NOT_ELIGIBLE, COMPLETE, PARTIAL or FAILED), the active run and the latest attempt reported separately, claims, sentiment with one evidence passage per dimension, and AI coin decisions (kept apart from the matcher's links, reversible). A failed re-extraction never hides an earlier successful result.
 - `GET /api/research/sources`: sources with terms notes and content policy, and their feeds with health.
 - `GET /api/research/status`: document count, failing feeds, last poll runs.
 - `POST /api/research/poll`: poll every enabled feed now. The scheduler polls due feeds (default every 30 minutes; official and SEC feeds every 6 hours) unless `ZENITH_INGESTION_PAUSED=true`. Polls use conditional GET; a failing feed backs off (interval doubles per failure, up to 24 hours).
 - `POST /api/research/feeds` `{"source","kind","url","pollMinutes"}` and `PATCH /api/research/feeds/{id}` `{"enabled","pollMinutes"}`: add or change feeds.
+
+## Configuration notes
+
+- `zenith.http.connect-timeout` (default `10s`) and `zenith.http.read-timeout` (default `30s`) in `application.yml` apply to every outbound provider and feed HTTP call (`HttpTimeoutConfig`). A response slower than the read timeout fails and is retried by the existing paced retry.
+- `zenith.llm.provider` defaults to `none` (`DisabledLlmClient`): no LLM is called. The Ollama adapter is opt-in (`zenith.llm.provider=ollama` plus `zenith.llm.ollama.model`) and is also used by the benchmark harness.
 
 ## Tests
 

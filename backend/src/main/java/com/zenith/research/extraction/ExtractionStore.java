@@ -252,7 +252,8 @@ public class ExtractionStore {
                             String category, String attributedTo, String timeReference, String field, int spanStart, int spanEnd,
                             String evidence, String evidenceStrength, Integer chunkIndex, boolean containsInstructionText,
                             String modelConfidence, List<String> coins, long runId, String runStatus, String extractionState,
-                            String model, String promptVersion, String verification) {}
+                            String model, String promptVersion, String verification, String schemaVersion,
+                            String validatorVersion) {}
 
     private static final String CLAIM_SELECT = """
         select c.id, d.id, d.title, d.url, s.name, s.type, d.published_at, d.event_id, e.independent_origin_count, e.status,
@@ -260,7 +261,8 @@ public class ExtractionStore {
                c.evidence_span, c.evidence_strength, c.chunk_index, c.contains_instruction_text, c.model_confidence,
                coalesce((select array_agg(k.symbol order by k.symbol) from claim_coin cc join coin k on k.id = cc.coin_id
                          where cc.claim_id = c.id), '{}'),
-               ar.id, ar.status, case ar.status when 'OK' then 'COMPLETE' else ar.status end, ar.model, ar.prompt_version
+               ar.id, ar.status, case ar.status when 'OK' then 'COMPLETE' else ar.status end, ar.model, ar.prompt_version,
+               ar.schema_version, ar.validator_version
         from claim c
         join research_document d on d.id = c.document_id and d.active_run_id = c.run_id
         join extraction_run ar on ar.id = d.active_run_id
@@ -273,7 +275,7 @@ public class ExtractionStore {
             rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getString(16), rs.getInt(17), rs.getInt(18),
             rs.getString(19), rs.getString(20), (Integer) rs.getObject(21), rs.getBoolean(22), rs.getString(23),
             Arrays.asList((String[]) rs.getArray(24).getArray()), rs.getLong(25), rs.getString(26), rs.getString(27), rs.getString(28),
-            rs.getString(29), "EXTRACTED_UNVERIFIED");
+            rs.getString(29), "EXTRACTED_UNVERIFIED", rs.getString(30), rs.getString(31));
     }
 
     /** Claims from each document's active run, newest documents first. */
@@ -302,7 +304,7 @@ public class ExtractionStore {
 
     public record RunSummary(long id, int attempt, String status, String model, String modelDigest, String promptVersion,
                              int chunks, int rejected, Long totalMs, OffsetDateTime finishedAt, boolean active, String origin,
-                             Long derivedFromRunId) {}
+                             Long derivedFromRunId, String schemaVersion, String validatorVersion) {}
 
     /**
      * @param state COMPLETE (active run OK, possibly with individual items rejected: see {@code activeRunRejected}),
@@ -353,12 +355,12 @@ public class ExtractionStore {
                         rs.getBoolean(14))).list();
                 List<RunSummary> runs = db.sql("""
                     select r.id, r.attempt, r.status, r.model, r.model_digest, r.prompt_version, r.chunks, jsonb_array_length(r.rejected_items),
-                           r.total_ms, r.finished_at, r.origin, r.derived_from_run_id
+                           r.total_ms, r.finished_at, r.origin, r.derived_from_run_id, r.schema_version, r.validator_version
                     from extraction_run r join research_document d on d.id = r.document_id where r.document_id = ? order by r.id desc""")
                     .param(documentId)
                     .query((rs, i) -> new RunSummary(rs.getLong(1), rs.getInt(2), rs.getString(3), rs.getString(4), rs.getString(5),
                         rs.getString(6), rs.getInt(7), rs.getInt(8), (Long) rs.getObject(9), rs.getObject(10, OffsetDateTime.class),
-                        Objects.equals(rs.getLong(1), active), rs.getString(11), (Long) rs.getObject(12))).list();
+                        Objects.equals(rs.getLong(1), active), rs.getString(11), (Long) rs.getObject(12), rs.getString(13), rs.getString(14))).list();
                 return new Extraction((String) row[0], active, (String) row[2], row[3] == null ? null : ((Number) row[3]).intValue(),
                     (String) row[4], (OffsetDateTime) row[5], row[6] == null ? null : ((Number) row[6]).longValue(), (Integer) row[7],
                     (OffsetDateTime) row[8], claims, sentiment, decisions, runs);
@@ -371,18 +373,38 @@ public class ExtractionStore {
         return text == null ? null : new Passage(rs.getString(col), rs.getInt(col + 1), rs.getInt(col + 2), text, rs.getString(col + 4));
     }
 
+    /**
+     * One run in full. The JSON columns are parsed values ({@code Object}): {@code options}, {@code chunkResults}, {@code rawOutput},
+     * {@code rejectedItems}, {@code ambiguousDecisions} and {@code candidates} (null on runs written before V15). Nullable:
+     * model, modelDigest, quantization, runtimeVersion, token and timing counters, error, derivedFromRunId, candidates.
+     */
+    public record RunDetail(long id, long documentId, int attempt, String status, String origin, Long derivedFromRunId, String model,
+                            String modelDigest, String quantization, String runtimeVersion, String promptVersion, String promptSha256,
+                            String schemaVersion, String validatorVersion, String inputSha256, int chunks, Integer promptTokens,
+                            Integer outputTokens, Long loadMs, Long promptMs, Long evalMs, Long totalMs, OffsetDateTime startedAt,
+                            OffsetDateTime finishedAt, String error, Object options, Object chunkResults, Object rawOutput,
+                            Object rejectedItems, Object ambiguousDecisions, Object candidates) {}
+
     /** One run in full (chunk results, raw output and rejections included), if its document is readable. */
-    public Optional<Map<String, Object>> run(long runId) {
+    public Optional<RunDetail> run(long runId) {
         return db.sql("""
-            select r.* from extraction_run r join research_document d on d.id = r.document_id where r.id = ?""")
-            .param(runId).query().listOfRows().stream().findFirst().map(row -> {
-                Map<String, Object> out = new LinkedHashMap<>(row);
-                for (String k : List.of("options", "chunk_results", "raw_output", "rejected_items", "ambiguous_decisions", "candidates")) {
-                    Object v = out.get(k);
-                    if (v != null) out.put(k, read(v.toString()));
-                }
-                return out;
-            });
+            select r.id, r.document_id, r.attempt, r.status, r.origin, r.derived_from_run_id, r.model, r.model_digest, r.quantization,
+                   r.runtime_version, r.prompt_version, r.prompt_sha256, r.schema_version, r.validator_version, r.input_sha256, r.chunks,
+                   r.prompt_tokens, r.output_tokens, r.load_ms, r.prompt_ms, r.eval_ms, r.total_ms, r.started_at, r.finished_at, r.error,
+                   r.options::text, r.chunk_results::text, r.raw_output::text, r.rejected_items::text, r.ambiguous_decisions::text,
+                   r.candidates::text
+            from extraction_run r join research_document d on d.id = r.document_id where r.id = ?""")
+            .param(runId).query((rs, i) -> new RunDetail(rs.getLong(1), rs.getLong(2), rs.getInt(3), rs.getString(4), rs.getString(5),
+                (Long) rs.getObject(6), rs.getString(7), rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(11),
+                rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getInt(16), (Integer) rs.getObject(17),
+                (Integer) rs.getObject(18), (Long) rs.getObject(19), (Long) rs.getObject(20), (Long) rs.getObject(21),
+                (Long) rs.getObject(22), rs.getObject(23, OffsetDateTime.class), rs.getObject(24, OffsetDateTime.class),
+                rs.getString(25), json(rs.getString(26)), json(rs.getString(27)), json(rs.getString(28)), json(rs.getString(29)),
+                json(rs.getString(30)), json(rs.getString(31)))).optional();
+    }
+
+    private Object json(String s) {
+        return s == null ? null : read(s);
     }
 
     /**

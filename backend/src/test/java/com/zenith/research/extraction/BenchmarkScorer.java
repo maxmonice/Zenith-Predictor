@@ -49,6 +49,15 @@ final class BenchmarkScorer {
         }
     }
 
+    /**
+     * Label membership. A missing label (a raw model row without the field) is simply wrong. Scorer correction SCORER-1
+     * (2026-12-03): the gold label sets are TreeSets, so a null label threw a NullPointerException and aborted the whole
+     * run. Results for every row with a label are unchanged, so no historical metric changes.
+     */
+    private static boolean has(Set<String> labels, String label) {
+        return label != null && labels.contains(label);
+    }
+
     private BenchmarkScorer() {}
 
     static Counts claims(String prefix, Case c, List<PredClaim> preds) {
@@ -121,7 +130,7 @@ final class BenchmarkScorer {
             known.add(g.coin());
             PredSentiment p = byCoin.get(g.coin());
             if (p == null) continue;
-            boolean tone = g.tone().contains(p.tone()), market = g.market().contains(p.market()), impl = g.implication().contains(p.implication());
+            boolean tone = has(g.tone(), p.tone()), market = has(g.market(), p.market()), impl = has(g.implication(), p.implication());
             n.add(prefix + ".compared", 1);
             if (tone) n.add(prefix + ".tone_ok", 1);
             if (market) n.add(prefix + ".market_ok", 1);

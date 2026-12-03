@@ -8,7 +8,9 @@ import com.zenith.research.extraction.ExtractionStore;
 import com.zenith.research.ResearchStore.DocumentView;
 import com.zenith.research.ResearchStore.Feed;
 import com.zenith.research.ResearchStore.SourceView;
+import com.zenith.research.FeedUrlGuard;
 import com.zenith.research.UrlCanonicalizer;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
@@ -39,6 +41,9 @@ class ResearchController {
     private final ExtractionStore extraction;
     private final JdbcClient db;
     private final Clock clock;
+
+    @Value("${zenith.research.allow-private-feed-hosts:false}")
+    private boolean allowPrivateFeedHosts;
 
     ResearchController(ResearchService research, ResearchAnalysis analysis, ResearchStore store, ExtractionStore extraction, JdbcClient db,
                        Clock clock) {
@@ -145,6 +150,7 @@ class ResearchController {
         if (ResearchStore.hostBlocked(f.url(), store.prohibitedHosts())) {
             throw new IllegalArgumentException("That host belongs to a source whose terms prohibit automated collection");
         }
+        if (!allowPrivateFeedHosts) FeedUrlGuard.check(f.url());
         long sourceId = source.id();
         int minutes = f.pollMinutes() == null ? 30 : validInterval(f.pollMinutes());
         long id = store.addFeed(sourceId, f.kind(), f.url().trim(), f.coinId(), minutes);

@@ -1,6 +1,7 @@
 # Zenith Predictor — Crypto Intelligence Architecture
 
 Status: Phase 1 approved 2026-11-28; keyless provider revision approved 2026-11-29 (§2.1, §4). Phase 3 design approved 2026-11-29 (docs/PHASE3_DESIGN.md); M3.1 implemented (V8). Phase 2: M2.1 done. M2.2 staged ingestion implemented and tested (V4–V6); initial universe populated and verified live on 2026-11-29 (29 members, §2.1.1). M2.3 candle ingestion implemented (V7, §2.1.2). M2.4 UI implemented: universe table, global panel, coin page with candlestick chart.
+**Current state (migration V15, commit 3fb15db on branch m3.3b-gate2):** Phase 3 is implemented through M3.3b (V8–V15: feeds, documents, events, coin matching, extraction foundation, re-validation); AI extraction is disabled in production (`DisabledLlmClient`). This document is the rev 2 design and is not rewritten milestone by milestone: where it differs from the code, the notes marked *Current state* or *Superseded* below and docs/PHASE3_DESIGN.md (authoritative for Phase 3) apply.
 Scope: one investor, personal, non-commercial use. Cryptocurrency only — no stocks, ETFs or forex anywhere in the system.
 
 > Zenith Predictor is a research tool, not licensed financial advice. It is designed to say "insufficient evidence" and "no attractive opportunities" often, and to measure its own accuracy publicly to its user.
@@ -141,6 +142,8 @@ The free CoinPaprika plan allows about 60 requests/hour per IP, so the universe 
 | CryptoPanic / Marketaux | News aggregator APIs with crypto tags | Optional, if RSS coverage proves thin |
 
 ### 2.4 LLMs
+
+> **Superseded (current state):** the model list below is the original plan and is not what the code uses. Extraction is designed around a **local Ollama** model (docs/PHASE3_DESIGN.md §8, docs/M3.3B_BENCHMARK.md). `OllamaLlmClient` is a Spring bean only when `zenith.llm.provider=ollama` and `zenith.llm.ollama.model` is set (`OllamaLlmConfig`, opt-in); the default bean is `DisabledLlmClient` (`zenith.llm.provider=none`), so no LLM is called. No Claude or OpenAI client exists in the code, and no model is approved or configured yet.
 
 - `claude-haiku-5-5`: claim/sentiment/entity extraction (high volume).
 - `claude-sonnet-5-5`: research reports, devil's-advocate risk pass.
@@ -580,7 +583,7 @@ Each phase ends with your approval before the next begins.
 |---|---|---|
 | **1 — Architecture** | This document | Approved, D1–D8 decided |
 | **2 — Data foundation** | **M2.1** scaffold, Docker Postgres, Flyway V1 (reference + market tables), single-user auth. **M2.2** CoinGecko provider: markets, global, categories, tickers, history; universe builder + `universe_membership`. **M2.3** Candle provider(s) per D1, validation, 365d/multi-year backfill, daily 00:45 UTC job, `job_run`. **M2.4** UI: login, universe table (price, mcap, rank, FDV, supply, data timestamp, stale badge), coin page with candlestick chart + global dominance panel | Charts correct vs CoinGecko/exchange for 5 random days × 3 coins; snapshots recording daily; tests (Testcontainers + WireMock) green; no secrets in repo/logs |
-| **3 — Research intelligence** | **M3.1** RSS/Substack/project-feed sources, documents, dedup, events. **M3.2** Reddit + YouTube metadata. **M3.3** LLM client, claim/sentiment extraction with schema + span validation, injection tests. **M3.4** Source/creator registry, credibility priors, Intelligence feed UI | Syndicated stories collapse to one event; extraction rejects fabricated spans; feed shows source + timestamps |
+| **3 — Research intelligence** (*Current state: docs/PHASE3_DESIGN.md §10 supersedes this cell. There M3.2 is dedup, events and coin matching; Reddit/YouTube are optional and not implemented; M3.3 is split into M3.3a/b/c; M3.4 is credibility, narratives and Intelligence UI. Original text follows.*) | **M3.1** RSS/Substack/project-feed sources, documents, dedup, events. **M3.2** Reddit + YouTube metadata. **M3.3** LLM client, claim/sentiment extraction with schema + span validation, injection tests. **M3.4** Source/creator registry, credibility priors, Intelligence feed UI | Syndicated stories collapse to one event; extraction rejects fabricated spans; feed shows source + timestamps |
 | **4 — Analysis** | **M4.1** Market regime + market module. **M4.2** Technical (ta4j). **M4.3** Tokenomics + unlocks (per D2). **M4.4** On-chain providers (DefiLlama, CryptoQuant, Coin Metrics per D3). **M4.5** Risk module. **M4.6** Forecast models v1/v2 | Each module unit-tested against hand-computed fixtures; indicator values match a reference (e.g. TradingView) within rounding |
 | **5 — Investment intelligence** | **M5.1** Scoring, weights, gate, vetoes, assessments, rankings UI. **M5.2** Sonnet reports with citation validator, scenarios. **M5.3** Ledger + daily evaluator + performance dashboard. **M5.4** Portfolio + PHP. **M5.5** Alerts (SSE) | Every recommendation cites evidence ids; ledger tables reject UPDATE/DELETE; "no opportunities" state renders |
 | **6 — Advanced** | **M6.1** Backtesting with point-in-time data. **M6.2** Creator prediction ledger + credibility from outcomes. **M6.3** AI Analyst chat via tool-use over our read APIs. **M6.4** Hardening: security review, logging/metrics, Docker deploy, docs | Backtest reproducible from a commit + data snapshot; creator scores show *n* and CI |
@@ -605,6 +608,8 @@ Each phase ends with your approval before the next begins.
 ---
 
 ## 15. Project structure
+
+**Current state (V15).** Packages that exist under `backend/src/main/java/com/zenith/`: `api` (Auth, Universe, Research, Extraction controllers), `security`, `market`, `ingestion/jobs`, `ingestion/provider` (`coingecko`, `coinlore`, `coinmarketcap`, `coinpaprika`, `exchange`, plus `PacedHttp`, `RequestBudget`, `HttpTimeoutConfig`), `ingestion/research` (`FeedFetcher`, `FeedParser`), `research` (matcher, dedup, `ResearchService`) with `research/extraction` (prompt, validator, service, store, relevance gate), and `llm` (`LlmClient`, `DisabledLlmClient`, `OllamaLlmClient`, `LlmUnavailableException`). Frontend pages: `UniversePage`, `CoinPage`, `IntelligencePage`, `LoginPage`. Migrations: V1–V15. Not present: `common/`, `tokenomics/`, `onchain/`, `analysis/`, `forecast/`, `strategy/`, `ledger/`, `portfolio/`, `alerts/`, `ingestion/validation/`, `llm/anthropic|openai|prompts` (prompts live in `src/main/resources/prompts/`), frontend `lib/`, and the Opportunities, Ledger, Portfolio and Settings pages. The tree below is the **original rev 2 plan** (target layout, not the current state).
 
 ```
 zenith-predictor/
