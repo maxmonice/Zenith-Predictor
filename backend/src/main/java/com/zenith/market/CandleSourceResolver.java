@@ -92,7 +92,7 @@ public class CandleSourceResolver {
                     marketsByProvider.put(p.providerKey(), markets);
                 }
             } catch (RuntimeException e) {
-                providerErrors.put(p.providerKey(), e.getMessage());
+                providerErrors.put(p.providerKey(), com.zenith.research.UrlRedaction.redactIn(e.getMessage()));
             }
         }
 
@@ -125,7 +125,7 @@ public class CandleSourceResolver {
                     verified.add(v);
                     claimed.get(key).put(m.marketId(), coin.externalId());
                 } catch (RuntimeException e) {
-                    failed.put(key, e.getMessage());
+                    failed.put(key, com.zenith.research.UrlRedaction.redactIn(e.getMessage()));
                 }
             }
             out.put(coin.externalId(), new Resolution(verified, rejected, failed));

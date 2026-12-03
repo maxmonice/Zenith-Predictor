@@ -34,8 +34,8 @@ export default function App() {
   const coin = /^#\/coin\/(\d+)$/.exec(route)
   return (
     <div className="min-h-screen">
-      <header className="flex items-center justify-between border-b border-zinc-800 px-6 py-3">
-        <nav className="flex items-center gap-6">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-zinc-800 px-4 py-3 sm:px-6">
+        <nav className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:gap-x-6">
           <a href="#/" className="font-semibold tracking-tight">Zenith Predictor</a>
           {[['#/', 'Universe'], ['#/intelligence', 'Intelligence']].map(([href, label]) => {
             const active = href === '#/intelligence' ? route === href : route !== '#/intelligence'

@@ -88,16 +88,16 @@ class UniverseController {
 
     @ExceptionHandler(ProviderUnavailableException.class)
     ResponseEntity<Map<String, String>> unavailable(RuntimeException e) {
-        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Data provider unavailable: " + e.getMessage()));
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", "Data provider unavailable: " + com.zenith.research.UrlRedaction.redactIn(e.getMessage())));
     }
 
     @ExceptionHandler(IllegalStateException.class)
     ResponseEntity<Map<String, String>> notReady(IllegalStateException e) {
-        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", e.getMessage()));
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", com.zenith.research.UrlRedaction.redactIn(e.getMessage())));
     }
 
     @ExceptionHandler(RestClientException.class)
     ResponseEntity<Map<String, String>> upstream(RestClientException e) {
-        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("error", "Data provider request failed: " + e.getMessage()));
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(Map.of("error", "Data provider request failed: " + com.zenith.research.UrlRedaction.redactIn(e.getMessage())));
     }
 }

@@ -20,11 +20,34 @@ spring:
 server:
   servlet:
     session:
+      timeout: 30m   # explicit; equals Spring's default
       cookie:
         same-site: strict
         http-only: true
+        # Must be true behind HTTPS (set ZENITH_COOKIE_SECURE=true); false keeps http://localhost working.
+        secure: ${ZENITH_COOKIE_SECURE:false}
 
 zenith:
+  security:
+    # In-memory throttle on POST /api/auth/login, per remote address + username: max-failures failed logins within window
+    # lock that key for lockout (429 + Retry-After, credentials not evaluated). Single instance; resets on restart.
+    login-throttle:
+      enabled: true
+      max-failures: 10
+      window: 10m
+      lockout: 5m
+  http:
+    # Outbound RestClient timeouts (all provider/feed clients); a slow feed taking >30s per response would fail and be retried by PacedHttp.
+    connect-timeout: 10s
+    read-timeout: 30s
+  llm:
+    # none (default): DisabledLlmClient, no model call. Opt in with provider: ollama AND an explicitly approved model (no default model).
+    provider: none
+    # ollama:
+    #   base-url: http://localhost:11434
+    #   model:                # required when provider=ollama
+    #   connect-timeout: 10s
+    #   request-timeout: 120s
   jobs:
     enabled: ${ZENITH_JOBS_ENABLED:true}
     initial-delay: PT1M
@@ -34,7 +57,25 @@ zenith:
     # queued enrichment are untouched. Set ZENITH_INGESTION_PAUSED=false to let the scheduler spend CoinPaprika quota.
     # Manual POST /api/universe/* endpoints still run when called explicitly.
     paused: ${ZENITH_INGESTION_PAUSED:true}
+  analysis:
+    # false (default): the scheduler analyses already stored research documents (database only, rule-based, no network, no LLM)
+    # even while ingestion is paused. true: no scheduled analysis. Independent of zenith.ingestion.paused; manual endpoints ignore both.
+    paused: ${ZENITH_ANALYSIS_PAUSED:false}
+    # Most documents one scheduler tick (every 5 min) analyses; the rest continue on later ticks. Must be >= 1 (below 1: WARN, default 200 used).
+    # Manual POST /api/research/analyze|reanalyze are not capped.
+    max-documents-per-tick: ${ZENITH_ANALYSIS_MAX_DOCUMENTS_PER_TICK:200}
   research:
+    # false (default): POST /api/research/feeds rejects loopback/private/link-local hosts and credentials in the URL (SSRF guard).
+    # SQL-inserted feeds are unaffected. The isolated ES-1 environment may set ZENITH_RESEARCH_ALLOW_PRIVATE_FEEDS=true.
+    # DEPRECATED (logs a WARN at startup): skips the feed address check for every host. Prefer allowed-feed-hosts.
+    allow-private-feed-hosts: ${ZENITH_RESEARCH_ALLOW_PRIVATE_FEEDS:false}
+    # Exact host:port list (comma separated) that may be private/loopback, checked on every redirect hop. Empty = none.
+    allowed-feed-hosts: ${ZENITH_RESEARCH_ALLOWED_FEED_HOSTS:}
+    # false (default): a feed whose addresses are all public is refused (external-polling-disabled), no connection. true: real internet polling.
+    # Loopback/private destinations (ES-1 gate, test servers) are unaffected. Logged once at startup.
+    external-polling: ${ZENITH_RESEARCH_EXTERNAL_POLLING:false}
+    max-feed-bytes: 5242880   # feed body cap, enforced while streaming
+    feed-timeout: 90s         # wall-clock cap for one feed fetch (all hops and retries)
     # RSS availability is not permission: sources whose terms are unverified are polled only when this is true.
     allow-unverified-terms: ${ZENITH_RESEARCH_ALLOW_UNVERIFIED:false}
     # "Name email@example.com". Sent only to sources whose terms require an identifying User-Agent (SEC); empty = those are skipped.

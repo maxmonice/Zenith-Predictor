@@ -1,6 +1,6 @@
 # Phase 3 design: Research Intelligence Foundation
 
-Status: **approved with defaults on 2026-11-29.** M3.1 implemented (V8) and audited (V9): feeds, documents, sightings, canonical-URL dedup, polling, API, Intelligence list. The audit found that several default sources' terms forbid automated collection: terms are now enforced per source (`source.terms_status`; see README), so the §5 table's "Default" column is superseded. Every research read goes through the V10 `research_document` view, which excludes PROHIBITED sources; later stages must do the same. The 735 documents collected from them before the audit were deleted by V11 (approved 2026-11-29, guarded by exact counts, no copy kept). M3.2 implemented (V12): SimHash near-duplicates, coin matching, events, `/events` and coin News; see §6–7 notes. M3.3 detailed design approved 2026-11-29 (§8.1). M3.3a implemented (V13): schema, provider-neutral `LlmClient` (disabled until M3.3b), prompt v1 + JSON schema, deterministic validator (also refuses evidence that is an instruction aimed at the model), extraction queue with retry/backoff and quarantine re-check, API, 30-document synthetic set. M3.3a.1 (V14) fixed the M3.3a audit findings, see §8.2. M3.3b–c and M3.4 not started.
+Status: **approved with defaults on 2026-11-29.** M3.1 implemented (V8) and audited (V9): feeds, documents, sightings, canonical-URL dedup, polling, API, Intelligence list. The audit found that several default sources' terms forbid automated collection: terms are now enforced per source (`source.terms_status`; see README), so the §5 table's "Default" column is superseded. Every research read goes through the V10 `research_document` view, which excludes PROHIBITED sources; later stages must do the same. The 735 documents collected from them before the audit were deleted by V11 (approved 2026-11-29, guarded by exact counts, no copy kept). M3.2 implemented (V12): SimHash near-duplicates, coin matching, events, `/events` and coin News; see §6–7 notes. M3.3 detailed design approved 2026-11-29 (§8.1). M3.3a implemented (V13): schema, provider-neutral `LlmClient` (disabled until M3.3b), prompt v1 + JSON schema, deterministic validator (also refuses evidence that is an instruction aimed at the model), extraction queue with retry/backoff and quarantine re-check, API, 30-document synthetic set. M3.3a.1 (V14) fixed the M3.3a audit findings, see §8.2. M3.3b implemented (V15; Ollama adapter, benchmark harness, re-validation; committed on branch `m3.3b-gate2`, see docs/ARCHITECTURE.md *Current state*); AI extraction stays disabled and manual. M3.3c (scheduler switch, sentiment read models, UI) and M3.4 are not started.
 
 **Decisions:** R1 local Ollama · R2 add jsoup · R3 proposed default feeds · R4 all optional sources off ·
 R5 keep feed-provided text indefinitely (personal use, small volume; lets spans be re-verified after re-extraction),
@@ -76,9 +76,11 @@ it isn't, documents wait as `PENDING`, nothing is dropped, and nothing is guesse
 **Scheduling:**
 - Research gets its own step in the existing 5-minute tick: `research.tick()`, skipped while paused.
 - Each feed has its own poll interval (default 30 min; official, GitHub and regulator feeds 6 h).
-- Extraction drains the queue in small batches (default 20 documents per tick) so the laptop stays usable.
+- *Planned for M3.3c, not implemented:* extraction drains the queue in small batches (default 20 documents per tick). Today no scheduled step calls the model: extraction runs only through `POST /api/research/extract?limit=` (default 10, max 100) and `POST /api/research/documents/{id}/extract`.
 
 ## 3. Data model (V8+, additive)
+
+> **Current state (2026-12-03):** the block below is the original sketch; the implemented schema is V8 and V12-V15 (see §8.1, §8.2). Differences: the `narrative`, `document_narrative` and `source_credibility` tables do not exist (planned for M3.4); `claim_type` is FACT|ANNOUNCEMENT|ESTIMATE|FORECAST|OPINION; `extraction_run.status` also allows PARTIAL; `document.extraction_status` was retired in V14; `document_coin.method` LLM_CONFIRMED was retired in V14 (AI coin decisions live in `coin_confirmation`).
 
 ```
 source            (existing; add) homepage_url, terms_url, terms_checked_at, content_policy
@@ -130,15 +132,16 @@ Everything sits under `/api/research`, needs a signed-in session, and uses CSRF 
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/sources` | Sources with type, credibility prior + basis, licence notes, content policy; their feeds with health (last success, failures) |
-| POST | `/feeds` · PATCH `/feeds/{id}` | Add a feed (URL validated, kind detected) / enable, disable, change interval |
+| POST | `/feeds` · PATCH `/feeds/{id}` | Add a feed (URL validated; the caller supplies `kind`) / enable, disable, change interval |
 | GET | `/documents?coinId&sourceType&from&q` | Newest first: title, excerpt, link, source, published/retrieved times, coins (with method), event id, extraction status |
 | GET | `/documents/{id}` | Document + sightings + coin links with spans + claims/sentiment/narratives with spans and run (model, digest, prompt version) |
 | GET | `/events?coinId&from` · `/events/{id}` | Events with origin document, independent-origin count, status, member documents |
 | GET | `/claims?coinId&type&from` | Claims with document link, span, source credibility, event corroboration |
-| GET | `/coins/{coinId}/sentiment?days=30` | Daily counts per label (not a score), each linking to its documents |
-| GET | `/narratives?days=30` | Narrative counts by day, with documents |
-| GET | `/status` | Feed health, extraction queue size, LLM reachability + model, last job runs |
+| GET | `/coins/{coinId}/sentiment?days=30` | *Planned (M3.3c), not implemented.* Daily counts per label (not a score), each linking to its documents |
+| GET | `/narratives?days=30` | *Planned (M3.4), not implemented.* Narrative counts by day, with documents |
+| GET | `/status` | Document and feed counts, failing feeds, last poll runs. Extraction queue size and LLM reachability + model are on `GET /extraction/status` |
 | POST | `/poll` · `/extract` | Run a poll or one extraction batch now (like `/api/universe/*`) |
+| POST | `/documents/{id}/extract` · `/extraction/revalidate?limit&dryRun&maxRemovalShare` | Re-extract one document / re-check stored model answers under the current rules (dry run by default, no model call) |
 
 ## 5. Source evaluation
 
@@ -251,16 +254,16 @@ The universe is ~30 coins, so a curated dictionary beats NLP:
 
 **Decisions:**
 - **E1:** benchmark qwen3.5:4b, qwen3:4b and phi4-mini, with qwen3.5:9b as a quality reference; the default is chosen from the report.
-- **E2:** scheduled extraction is off by default (`ZENITH_EXTRACTION_ENABLED=false`); manual until the benchmark passes.
+- **E2:** extraction is manual only (`POST /api/research/extract`). No scheduled extraction and no `ZENITH_EXTRACTION_ENABLED` switch exist; a scheduler switch is planned for M3.3c and needs owner approval after the benchmark passes.
 - **E3:** only coin-linked, ambiguous-coin or regulator documents are extracted.
 - **E4:** raw model output is stored, with the same retention as text.
-- **E5:** Claude drafts labels for 40 real documents and you approve them; they are stored as references (`eval_label`), not copies.
+- **E5:** Claude drafts labels for 40 real documents and you approve them; they are stored as references, not copies. (As built: the gold set is a git-ignored JSON file under `local-eval/gold/`, see docs/M3.3B_BENCHMARK.md; the `eval_label` table created in V13 is unused.)
 
 **Workflow:** after the M3.2 analysis pass, extract eligible documents:
 - visible in `research_document`, analysis current, `text_origin = FEED`, not a duplicate
 - at least one LINKED or AMBIGUOUS coin, or a REGULATOR source
 
-The call is `llm/OllamaClient` → `localhost:11434/api/chat` with:
+The call is `llm/OllamaLlmClient` → `localhost:11434/api/chat` with:
 - `format` = the JSON schema, `stream: false`, `think: false`
 - `options {temperature: 0, seed: 7, num_ctx: 8192}`
 
@@ -297,7 +300,7 @@ LLM_CONFIRMED`, recording which run decided it. CONFLICTING event detection is d
 - `claim` and `claim_coin`
 - `document_sentiment`
 - `document` gains `extraction_status`, attempts, next attempt and `active_run_id`
-- `document_coin` gains LLM_CONFIRMED and `confirmed_by_run_id`
+- `document_coin` gains LLM_CONFIRMED and `confirmed_by_run_id` (both retired in V14, see §8.2)
 - `eval_label`
 
 Runs are never updated; re-processing writes new runs.
@@ -305,14 +308,14 @@ Runs are never updated; re-processing writes new runs.
 **API:**
 - `GET /api/research/claims`
 - `GET /api/research/documents/{id}` (plus claims, sentiment and runs)
-- `GET /api/research/coins/{id}/sentiment` (daily counts, no blended score)
+- `GET /api/research/coins/{id}/sentiment` (daily counts, no blended score; planned for M3.3c, not implemented)
 - `GET /api/research/runs/{id}`
 - `GET /api/research/extraction/status`
 - `POST /api/research/extract`, `POST /api/research/documents/{id}/extract`
 
 **Evaluation:**
 - **Datasets:** 30 synthetic documents (in the repository) plus 40 approved real-document labels (local).
-- **Harness:** an `eval` Spring profile writes reports to a git-ignored folder.
+- **Harness:** the Gradle `benchmark` task (test classpath, `ExtractionBenchmark`; `backend/build.gradle.kts`) writes reports to `local-eval/` (git-ignored); there is no `eval` Spring profile.
 - **Metrics:** precision, recall, hallucination (automatic and manual), schema validity, per-dimension sentiment
   accuracy, ambiguous-coin decision accuracy, repeat-run identity, and speed and memory (median and 95th percentile
   seconds per document, tokens per second, peak GPU memory).

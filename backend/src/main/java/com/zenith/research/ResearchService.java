@@ -1,6 +1,7 @@
 package com.zenith.research;
 
 import com.zenith.ingestion.jobs.JobRuns;
+import com.zenith.ingestion.research.FeedFetchException;
 import com.zenith.ingestion.research.FeedFetcher;
 import com.zenith.ingestion.research.FeedParser;
 import com.zenith.market.UniverseService;
@@ -108,8 +109,9 @@ public class ResearchService {
                     try {
                         results.add(pollOne(f));
                     } catch (RuntimeException e) { // e.g. a database error: this feed fails, the others still run
-                        store.feedFailed(f.id(), clock.instant(), e.getClass().getSimpleName() + ": " + e.getMessage());
-                        results.add(new FeedResult(f.id(), f.sourceName(), f.url(), "FAILED", 0, 0, 0, List.of(String.valueOf(e.getMessage()))));
+                        String text = UrlRedaction.redactIn(e.getMessage()); // a database error may quote a URL with a token
+                        store.feedFailed(f.id(), clock.instant(), e.getClass().getSimpleName() + ": " + text);
+                        results.add(new FeedResult(f.id(), f.sourceName(), f.url(), "FAILED", 0, 0, 0, List.of(String.valueOf(text))));
                     }
                 }
                 int skipped = count(results, "SKIPPED_TERMS");
@@ -138,7 +140,7 @@ public class ResearchService {
         } catch (UniverseService.JobBusyException e) {
             log.info("Research poll skipped: already running");
         } catch (RuntimeException e) {
-            log.warn("Research poll deferred: {}", e.getMessage());
+            log.warn("Research poll deferred: {}", UrlRedaction.redactIn(e.getMessage()));
         }
     }
 
@@ -161,9 +163,10 @@ public class ResearchService {
             }
             parsed = FeedParser.parse(fetched.body());
         } catch (RuntimeException e) {
-            store.feedFailed(f.id(), at, e.getClass().getSimpleName() + ": " + e.getMessage());
-            log.warn("Feed {} failed: {}", f.url(), e.getMessage());
-            return new FeedResult(f.id(), f.sourceName(), f.url(), "FAILED", 0, 0, 0, List.of(String.valueOf(e.getMessage())));
+            String reason = FeedFetchException.persistable(e); // fixed reasons only: no host, address or port is persisted or returned
+            store.feedFailed(f.id(), at, reason);
+            log.warn("Feed {} failed ({}): {}", UrlRedaction.redact(f.url()), reason, UrlRedaction.redactIn(e.getMessage()));
+            return new FeedResult(f.id(), f.sourceName(), f.url(), "FAILED", 0, 0, 0, List.of(reason));
         }
         int fresh = 0;
         List<String> rejections = new ArrayList<>();
@@ -171,7 +174,7 @@ public class ResearchService {
             try {
                 if (store.saveWithSighting(toDocument(f, parsed.language(), item, at), item.guid(), item.link())) fresh++;
             } catch (RuntimeException e) { // invalid item or a database rejection: reported, never silently dropped
-                rejections.add((item.guid() != null ? item.guid() : String.valueOf(item.link())) + ": " + e.getMessage());
+                rejections.add(UrlRedaction.redactIn((item.guid() != null ? item.guid() : String.valueOf(item.link())) + ": " + e.getMessage()));
             }
         }
         store.feedSucceeded(f.id(), at, fetched.etag(), fetched.lastModified(),

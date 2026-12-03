@@ -15,6 +15,12 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.zenith.ingestion.research.FeedFetchException;
+import org.slf4j.LoggerFactory;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -367,5 +373,43 @@ class ResearchIntegrationTest {
             .andExpect(jsonPath("$.quarantined").value(1));
         assertThat(count("select count(*) from research_document")).isEqualTo(1);
         assertThat(count("select count(*) from document")).isEqualTo(2); // stored, not deleted
+    }
+
+    @Test
+    void externalPollingDisabledIsPersistedAsFeedHealthAndBacksOffWithoutHammering() {
+        when(fetcher.fetch(eq(COINDESK), any(), any(), any())).thenThrow(new FeedFetchException(FeedFetchException.EXTERNAL_DISABLED, "not armed"));
+
+        var report = service.poll(true);
+
+        assertThat(report.feeds().stream().filter(f -> f.url().equals(COINDESK)).findFirst().orElseThrow().rejections()).containsExactly("external-polling-disabled");
+        assertThat(db.sql("select consecutive_failures || '/' || last_error from feed where url = ?").param(COINDESK).query(String.class).single())
+            .isEqualTo("1/external-polling-disabled");
+        clearInvocations(fetcher);
+        now = now.plus(Duration.ofMinutes(31)); // doubled interval (60 min) not reached
+        service.poll(false);
+        verify(fetcher, never()).fetch(eq(COINDESK), any(), any(), any());
+    }
+
+    @Test
+    void aFailingFetchOfAUrlWithCredentialsQueryAndFragmentLogsNoneOfThem() {
+        String url = "https://user:pw@feed-redact.example.test/path?apikey=SECRET#frag";
+        db.sql("update feed set url = ? where url = ?").params(url, COINDESK).update();
+        FeedFetcher real = new FeedFetcher(com.zenith.research.FeedHostPolicy.none(), Duration.ZERO, 1000, Duration.ofSeconds(1), Duration.ofSeconds(1),
+            Duration.ofSeconds(2), false); // validation rejects the credentials before any lookup or connection
+        when(fetcher.fetch(eq(url), any(), any(), any())).thenAnswer(inv -> real.fetch(inv.getArgument(0), null, null, null));
+        Logger logger = (Logger) LoggerFactory.getLogger(ResearchService.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            var report = service.poll(true);
+            assertThat(report.failed()).isEqualTo(1);
+        } finally {
+            logger.detachAppender(logs);
+            db.sql("update feed set url = ? where url = ?").params(COINDESK, url).update(); // the seeded feed survives for other tests
+        }
+        assertThat(logs.list).anySatisfy(e -> assertThat(e.getFormattedMessage()).contains("feed-redact.example.test/path"));
+        assertThat(logs.list).allSatisfy(e -> assertThat(e.getFormattedMessage() + e.getThrowableProxy()).doesNotContain("user", "pw", "SECRET", "frag", "apikey"));
+        assertThat(db.sql("select last_error from feed where url = ?").param(COINDESK).query(String.class).single()).isEqualTo("blocked-address");
     }
 }

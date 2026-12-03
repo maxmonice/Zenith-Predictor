@@ -1,5 +1,8 @@
 package com.zenith.security;
 
+import java.time.Clock;
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
@@ -13,6 +16,7 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import org.springframework.security.web.authentication.logout.HttpStatusReturningLogoutSuccessHandler;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 
 /**
@@ -23,13 +27,23 @@ import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 public class SecurityConfig {
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http,
+            @Value("${zenith.security.login-throttle.enabled:true}") boolean throttleEnabled,
+            @Value("${zenith.security.login-throttle.max-failures:10}") int maxFailures,
+            @Value("${zenith.security.login-throttle.window:10m}") Duration window,
+            @Value("${zenith.security.login-throttle.lockout:5m}") Duration lockout) throws Exception {
+        if (throttleEnabled) {
+            http.addFilterBefore(new LoginThrottleFilter(new LoginThrottle(maxFailures, window, lockout, 10_000, Clock.systemUTC())),
+                UsernamePasswordAuthenticationFilter.class);
+        }
         http
             .authorizeHttpRequests(auth -> auth
                 // /error is Spring's error dispatch: without this, a 403 (e.g. bad CSRF) surfaces as 401.
                 .requestMatchers("/api/auth/csrf", "/error").permitAll()
                 .anyRequest().authenticated())
-            // shortcut: no login throttling; fine while the app only listens on localhost (D8), add before any VPS deploy.
+            // shortcut: login throttling is in-memory, keyed by remote address + username, on one instance only: state resets on
+            // restart, and behind a reverse proxy the remote address is the proxy's (so all users share it); upgrade to a shared
+            // store plus trusted X-Forwarded-For handling before multi-instance or proxied deploys.
             .formLogin(form -> form
                 .loginProcessingUrl("/api/auth/login")
                 .successHandler((req, res, auth) -> res.setStatus(HttpStatus.NO_CONTENT.value()))

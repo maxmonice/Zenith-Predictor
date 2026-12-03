@@ -5,6 +5,7 @@ import com.zenith.market.UniverseService;
 import com.zenith.research.CoinMatcher.Link;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -37,6 +38,8 @@ public class ResearchAnalysis {
     static final Duration DUPLICATE_WINDOW = Duration.ofHours(72);
     static final Duration EVENT_WINDOW = Duration.ofHours(48);
     static final int BATCH = 500;
+    static final int DEFAULT_MAX_PER_TICK = 200;
+    static final int MAX_LISTED = 10;
 
     private static final Logger log = LoggerFactory.getLogger(ResearchAnalysis.class);
     private static final String TIME = "coalesce(published_at, retrieved_at)";
@@ -46,12 +49,20 @@ public class ResearchAnalysis {
     private final JobRuns jobs;
     private final Clock clock;
     private final ReentrantLock lock = new ReentrantLock();
+    private final int maxPerTick;
 
-    public ResearchAnalysis(JdbcClient db, TransactionTemplate tx, JobRuns jobs, Clock clock) {
+    /** {@code maxPerTick} (zenith.analysis.max-documents-per-tick) bounds scheduler ticks only; a value below 1 falls back to the default. */
+    public ResearchAnalysis(JdbcClient db, TransactionTemplate tx, JobRuns jobs, Clock clock,
+                            @Value("${zenith.analysis.max-documents-per-tick:" + DEFAULT_MAX_PER_TICK + "}") int maxPerTick) {
         this.db = db;
         this.tx = tx;
         this.jobs = jobs;
         this.clock = clock;
+        if (maxPerTick < 1) {
+            log.warn("zenith.analysis.max-documents-per-tick={} is invalid (must be >= 1); using {}", maxPerTick, DEFAULT_MAX_PER_TICK);
+            maxPerTick = DEFAULT_MAX_PER_TICK;
+        }
+        this.maxPerTick = maxPerTick;
     }
 
     public record Report(int analysed, int duplicates, int linked, int ambiguous, int eventsCreated, int eventsJoined) {}
@@ -61,8 +72,27 @@ public class ResearchAnalysis {
             .param(VERSION).query(Boolean.class).single();
     }
 
-    /** Analyses every pending document. Safe to call repeatedly. */
+    /**
+     * Analyses every pending document. Safe to call repeatedly. Used by the manual endpoints: deliberately unbounded and
+     * fail-fast (an operator waits for the whole result and sees the error), unlike the capped, failure-tolerant {@link #tick()}.
+     */
     public Report process() {
+        return run(Integer.MAX_VALUE, false);
+    }
+
+    /**
+     * Pending = {@code analysis_version} null or below {@link #VERSION}; each document is committed in its own transaction and
+     * stamped with VERSION, so a stopped batch simply resumes with the remaining ones (oldest first). With {@code tolerant}, a
+     * document that throws is logged, left pending, and skipped for the rest of this run; it does not count against the cap.
+     */
+    private Report run(int cap, boolean tolerant) {
+        return runCounting(cap, tolerant).report();
+    }
+
+    /** Tick outcome: {@code failed} documents threw (attempted once, left pending); {@code remaining} were not attempted (cap reached). */
+    record Outcome(Report report, int failed, long remaining) {}
+
+    private Outcome runCounting(int cap, boolean tolerant) {
         if (!lock.tryLock()) throw new UniverseService.JobBusyException();
         try {
             long run = jobs.start(JOB);
@@ -70,15 +100,39 @@ public class ResearchAnalysis {
                 CoinMatcher matcher = matcher();
                 Set<Long> members = memberIds();
                 int[] n = new int[6];
-                while (true) {
+                Set<Long> failed = new LinkedHashSet<>();
+                Set<String> errorClasses = new TreeSet<>();
+                while (n[0] < cap) {
+                    // Over-fetch by the failed ids (they stay pending and sort first) so poison documents cannot fill the page.
+                    int limit = (int) Math.min(BATCH, (long) cap - n[0]) + failed.size();
                     List<Long> ids = db.sql("select id from research_document where analysis_version is null or analysis_version < ? "
-                        + "order by " + TIME + ", id limit ?").params(VERSION, BATCH).query(Long.class).list();
+                        + "order by " + TIME + ", id limit ?").params(VERSION, limit).query(Long.class).list();
+                    ids.removeAll(failed);
                     if (ids.isEmpty()) break;
-                    for (long id : ids) tx.executeWithoutResult(s -> analyse(id, matcher, members, n));
+                    for (long id : ids) {
+                        if (!tolerant) { tx.executeWithoutResult(s -> analyse(id, matcher, members, n)); continue; }
+                        try {
+                            tx.executeWithoutResult(s -> analyse(id, matcher, members, n));
+                        } catch (RuntimeException e) {
+                            failed.add(id);
+                            errorClasses.add(e.getClass().getSimpleName());
+                            // Bounded noise: id and exception class only, and only for the first MAX_LISTED failures; the summary has the rest.
+                            if (failed.size() <= MAX_LISTED) log.warn("Research analysis: document {} failed ({}), skipped this run", id, e.getClass().getSimpleName());
+                        }
+                    }
                 }
                 Report r = new Report(n[0], n[1], n[2], n[3], n[4], n[5]);
-                jobs.succeed(run, r.analysed(), 0);
-                return r;
+                long remaining = !tolerant ? 0 : db.sql("select count(*) from research_document where analysis_version is null or analysis_version < ?")
+                    .param(VERSION).query(Long.class).single() - failed.size();
+                if (failed.isEmpty()) jobs.succeed(run, r.analysed(), 0);
+                else {
+                    String note = (r.analysed() == 0 ? "FAILED" : "PARTIAL") + ": processed " + r.analysed() + ", failed " + failed.size() + " (skipped for the rest of this tick, left pending; ids "
+                        + failed.stream().limit(MAX_LISTED).map(String::valueOf).collect(java.util.stream.Collectors.joining(","))
+                        + (failed.size() > MAX_LISTED ? ", capped at " + MAX_LISTED : "") + "; " + errorClasses + "), not attempted " + remaining + ", cap " + cap;
+                    if (r.analysed() == 0) jobs.failWithNote(run, 0, failed.size(), note);
+                    else jobs.succeedWithNote(run, r.analysed(), failed.size(), note);
+                }
+                return new Outcome(r, failed.size(), remaining);
             } catch (RuntimeException e) {
                 jobs.fail(run, e);
                 throw e;
@@ -232,11 +286,22 @@ public class ResearchAnalysis {
         return new HashSet<>(db.sql("select coin_id from universe_membership where valid_to is null").query(Long.class).list());
     }
 
-    /** Scheduler step: analyses pending documents, if any (database only). */
+    /**
+     * Scheduler step: analyses at most {@code maxPerTick} pending documents (database only); the rest follow on later ticks. job_run:
+     * clean = SUCCEEDED, error null; some documents failed = SUCCEEDED with items_rejected = failed and a PARTIAL note; every attempted
+     * document failed = FAILED with the same note. Failed documents stay pending and are retried next tick.
+     */
     public void tick() {
         if (!pending()) return;
         try {
-            log.info("Research analysis: {}", process());
+            Outcome o = runCounting(maxPerTick, true);
+            int processed = o.report().analysed();
+            if (o.failed() > 0) {
+                log.warn("Research analysis {}: processed {}, failed {} (left pending, retried next tick), not attempted {} (cap {})",
+                    processed == 0 ? "FAILED" : "PARTIAL", processed, o.failed(), o.remaining(), maxPerTick);
+            } else if (processed > 0) {
+                log.info("Research analysis: processed {}, failed 0, not attempted {} (cap {}): {}", processed, o.remaining(), maxPerTick, o.report());
+            }
         } catch (UniverseService.JobBusyException e) {
             log.info("Research analysis skipped: already running");
         }

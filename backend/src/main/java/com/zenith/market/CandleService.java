@@ -116,8 +116,8 @@ public class CandleService {
                 }
             } catch (RuntimeException e) {
                 failed++;
-                failures.add(s.symbol() + " " + p.sourceName() + " " + s.marketId() + ": " + e.getMessage());
-                log.warn("Candles for {} from {} failed: {}", s.symbol(), p.sourceName(), e.getMessage());
+                failures.add(s.symbol() + " " + p.sourceName() + " " + s.marketId() + ": " + com.zenith.research.UrlRedaction.redactIn(e.getMessage()));
+                log.warn("Candles for {} from {} failed: {}", s.symbol(), p.sourceName(), com.zenith.research.UrlRedaction.redactIn(e.getMessage()));
             }
         }
         int disagreements = store.markDisagreements();
@@ -146,7 +146,7 @@ public class CandleService {
         } catch (UniverseService.JobBusyException e) {
             log.info("Candles skipped: already running");
         } catch (RuntimeException e) {
-            log.warn("Candles deferred: {}", e.getMessage());
+            log.warn("Candles deferred: {}", com.zenith.research.UrlRedaction.redactIn(e.getMessage()));
         }
     }
 

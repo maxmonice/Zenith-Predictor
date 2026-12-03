@@ -85,13 +85,44 @@ public class ExtractionStore {
     /** One chunk of an attempt: its place in the text and what happened. */
     public record ChunkResult(int chunk, int start, int end, String outcome, int items, int rejected, String error) {}
 
-    /** Everything a run records, results included. */
+    /**
+     * Everything a run records, results included. {@code origin} is MODEL (the model produced {@code rawOutput} in this run)
+     * or REVALIDATION (rawOutput was copied from {@code derivedFromRunId} and re-validated; no model was called). The prompt
+     * and schema fields describe what the MODEL was asked, so a revalidated run carries its source's, never the current ones.
+     */
     public record RunRecord(long documentId, int attempt, String status, String model, String modelDigest, String quantization,
                             String runtimeVersion, Map<String, Object> options, String inputSha256, int chunks,
                             List<ChunkResult> chunkResults, Integer promptTokens, Integer outputTokens, Long loadMs, Long promptMs,
                             Long evalMs, Long totalMs, List<Object> rawOutput, List<ExtractionValidator.Rejection> rejected,
                             List<ExtractionValidator.Decision> decisions, String error, Instant startedAt, Instant finishedAt,
-                            List<ExtractionValidator.Claim> claims, List<ExtractionValidator.Sentiment> sentiments) {
+                            List<ExtractionValidator.Claim> claims, List<ExtractionValidator.Sentiment> sentiments,
+                            String promptVersion, String promptSha256, String schemaVersion, String origin, Long derivedFromRunId,
+                            List<Candidate> candidates) {
+
+        /** A model run under the current prompt and schema: the normal case. */
+        public RunRecord(long documentId, int attempt, String status, String model, String modelDigest, String quantization,
+                         String runtimeVersion, Map<String, Object> options, String inputSha256, int chunks,
+                         List<ChunkResult> chunkResults, Integer promptTokens, Integer outputTokens, Long loadMs, Long promptMs,
+                         Long evalMs, Long totalMs, List<Object> rawOutput, List<ExtractionValidator.Rejection> rejected,
+                         List<ExtractionValidator.Decision> decisions, String error, Instant startedAt, Instant finishedAt,
+                         List<ExtractionValidator.Claim> claims, List<ExtractionValidator.Sentiment> sentiments) {
+            this(documentId, attempt, status, model, modelDigest, quantization, runtimeVersion, options, inputSha256, chunks, chunkResults,
+                promptTokens, outputTokens, loadMs, promptMs, evalMs, totalMs, rawOutput, rejected, decisions, error, startedAt, finishedAt,
+                claims, sentiments, ExtractionPrompt.VERSION, ExtractionPrompt.SHA256, ExtractionPrompt.SCHEMA_VERSION, "MODEL", null, null);
+        }
+
+        /** The model run production writes: current prompt and schema, plus the candidates the validator was given (so it can be re-validated). */
+        public RunRecord(long documentId, int attempt, String status, String model, String modelDigest, String quantization,
+                         String runtimeVersion, Map<String, Object> options, String inputSha256, int chunks,
+                         List<ChunkResult> chunkResults, Integer promptTokens, Integer outputTokens, Long loadMs, Long promptMs,
+                         Long evalMs, Long totalMs, List<Object> rawOutput, List<ExtractionValidator.Rejection> rejected,
+                         List<ExtractionValidator.Decision> decisions, String error, Instant startedAt, Instant finishedAt,
+                         List<ExtractionValidator.Claim> claims, List<ExtractionValidator.Sentiment> sentiments, List<Candidate> candidates) {
+            this(documentId, attempt, status, model, modelDigest, quantization, runtimeVersion, options, inputSha256, chunks, chunkResults,
+                promptTokens, outputTokens, loadMs, promptMs, evalMs, totalMs, rawOutput, rejected, decisions, error, startedAt, finishedAt,
+                claims, sentiments, ExtractionPrompt.VERSION, ExtractionPrompt.SHA256, ExtractionPrompt.SCHEMA_VERSION, "MODEL", null, candidates);
+        }
+
         boolean usable() {
             return status.equals("OK") || status.equals("PARTIAL");
         }
@@ -113,24 +144,30 @@ public class ExtractionStore {
         long runId = db.sql("""
             insert into extraction_run (document_id, attempt, status, model, model_digest, quantization, runtime_version, prompt_version,
                 prompt_sha256, schema_version, validator_version, options, input_sha256, chunks, chunk_results, prompt_tokens, output_tokens,
-                load_ms, prompt_ms, eval_ms, total_ms, raw_output, rejected_items, ambiguous_decisions, error, started_at, finished_at)
-            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?, ?) returning id""")
+                load_ms, prompt_ms, eval_ms, total_ms, raw_output, rejected_items, ambiguous_decisions, error, started_at, finished_at,
+                origin, derived_from_run_id, candidates)
+            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?, ?, ?, ?, ?, ?::jsonb) returning id""")
             .params(r.documentId(), r.attempt(), r.status(), r.model(), r.modelDigest(), r.quantization(), r.runtimeVersion(),
-                ExtractionPrompt.VERSION, ExtractionPrompt.SHA256, ExtractionPrompt.SCHEMA_VERSION, ExtractionValidator.VERSION,
+                r.promptVersion(), r.promptSha256(), r.schemaVersion(), ExtractionValidator.fingerprint(),
                 write(r.options()), r.inputSha256(), r.chunks(), write(r.chunkResults()), r.promptTokens(), r.outputTokens(), r.loadMs(),
                 r.promptMs(), r.evalMs(), r.totalMs(), r.rawOutput() == null ? null : write(r.rawOutput()), write(r.rejected()),
-                write(r.decisions()), r.error(), ts(r.startedAt()), ts(r.finishedAt()))
+                write(r.decisions()), r.error(), ts(r.startedAt()), ts(r.finishedAt()), r.origin(), r.derivedFromRunId(),
+                r.candidates() == null ? null : write(r.candidates()))
             .query(Long.class).single();
         if (r.usable()) {
             saveResults(runId, r);
         }
-        db.sql("update document set last_attempt_status = ?, last_attempt_at = ?, last_attempt_run_id = ? where id = ?")
-            .params(r.status(), ts(r.finishedAt()), runId, r.documentId()).update();
-        if (r.status().equals("FAILED")) {
-            db.sql("update document set extraction_attempts = extraction_attempts + 1, next_extraction_at = ? where id = ?")
-                .params(ts(nextAttemptAt), r.documentId()).update();
-        } else if (r.usable()) {
-            db.sql("update document set extraction_attempts = 0, next_extraction_at = null where id = ?").param(r.documentId()).update();
+        // last_attempt_* and the backoff describe MODEL attempts. A re-validation calls no model, so it leaves them as they are
+        // (otherwise it would erase the record of a later failed attempt and its retry time).
+        if (!"REVALIDATION".equals(r.origin())) {
+            db.sql("update document set last_attempt_status = ?, last_attempt_at = ?, last_attempt_run_id = ? where id = ?")
+                .params(r.status(), ts(r.finishedAt()), runId, r.documentId()).update();
+            if (r.status().equals("FAILED")) {
+                db.sql("update document set extraction_attempts = extraction_attempts + 1, next_extraction_at = ? where id = ?")
+                    .params(ts(nextAttemptAt), r.documentId()).update();
+            } else if (r.usable()) {
+                db.sql("update document set extraction_attempts = 0, next_extraction_at = null where id = ?").param(r.documentId()).update();
+            }
         }
         boolean promote = false;
         if (r.usable()) {
@@ -215,7 +252,8 @@ public class ExtractionStore {
                             String category, String attributedTo, String timeReference, String field, int spanStart, int spanEnd,
                             String evidence, String evidenceStrength, Integer chunkIndex, boolean containsInstructionText,
                             String modelConfidence, List<String> coins, long runId, String runStatus, String extractionState,
-                            String model, String promptVersion, String verification) {}
+                            String model, String promptVersion, String verification, String schemaVersion,
+                            String validatorVersion) {}
 
     private static final String CLAIM_SELECT = """
         select c.id, d.id, d.title, d.url, s.name, s.type, d.published_at, d.event_id, e.independent_origin_count, e.status,
@@ -223,7 +261,8 @@ public class ExtractionStore {
                c.evidence_span, c.evidence_strength, c.chunk_index, c.contains_instruction_text, c.model_confidence,
                coalesce((select array_agg(k.symbol order by k.symbol) from claim_coin cc join coin k on k.id = cc.coin_id
                          where cc.claim_id = c.id), '{}'),
-               ar.id, ar.status, case ar.status when 'OK' then 'COMPLETE' else ar.status end, ar.model, ar.prompt_version
+               ar.id, ar.status, case ar.status when 'OK' then 'COMPLETE' else ar.status end, ar.model, ar.prompt_version,
+               ar.schema_version, ar.validator_version
         from claim c
         join research_document d on d.id = c.document_id and d.active_run_id = c.run_id
         join extraction_run ar on ar.id = d.active_run_id
@@ -236,7 +275,7 @@ public class ExtractionStore {
             rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getString(16), rs.getInt(17), rs.getInt(18),
             rs.getString(19), rs.getString(20), (Integer) rs.getObject(21), rs.getBoolean(22), rs.getString(23),
             Arrays.asList((String[]) rs.getArray(24).getArray()), rs.getLong(25), rs.getString(26), rs.getString(27), rs.getString(28),
-            rs.getString(29), "EXTRACTED_UNVERIFIED");
+            rs.getString(29), "EXTRACTED_UNVERIFIED", rs.getString(30), rs.getString(31));
     }
 
     /** Claims from each document's active run, newest documents first. */
@@ -264,7 +303,8 @@ public class ExtractionStore {
                                    long runId, OffsetDateTime createdAt, OffsetDateTime revertedAt, String revertedReason, boolean effective) {}
 
     public record RunSummary(long id, int attempt, String status, String model, String modelDigest, String promptVersion,
-                             int chunks, int rejected, Long totalMs, OffsetDateTime finishedAt, boolean active) {}
+                             int chunks, int rejected, Long totalMs, OffsetDateTime finishedAt, boolean active, String origin,
+                             Long derivedFromRunId, String schemaVersion, String validatorVersion) {}
 
     /**
      * @param state COMPLETE (active run OK, possibly with individual items rejected: see {@code activeRunRejected}),
@@ -315,12 +355,12 @@ public class ExtractionStore {
                         rs.getBoolean(14))).list();
                 List<RunSummary> runs = db.sql("""
                     select r.id, r.attempt, r.status, r.model, r.model_digest, r.prompt_version, r.chunks, jsonb_array_length(r.rejected_items),
-                           r.total_ms, r.finished_at
+                           r.total_ms, r.finished_at, r.origin, r.derived_from_run_id, r.schema_version, r.validator_version
                     from extraction_run r join research_document d on d.id = r.document_id where r.document_id = ? order by r.id desc""")
                     .param(documentId)
                     .query((rs, i) -> new RunSummary(rs.getLong(1), rs.getInt(2), rs.getString(3), rs.getString(4), rs.getString(5),
                         rs.getString(6), rs.getInt(7), rs.getInt(8), (Long) rs.getObject(9), rs.getObject(10, OffsetDateTime.class),
-                        Objects.equals(rs.getLong(1), active))).list();
+                        Objects.equals(rs.getLong(1), active), rs.getString(11), (Long) rs.getObject(12), rs.getString(13), rs.getString(14))).list();
                 return new Extraction((String) row[0], active, (String) row[2], row[3] == null ? null : ((Number) row[3]).intValue(),
                     (String) row[4], (OffsetDateTime) row[5], row[6] == null ? null : ((Number) row[6]).longValue(), (Integer) row[7],
                     (OffsetDateTime) row[8], claims, sentiment, decisions, runs);
@@ -333,21 +373,49 @@ public class ExtractionStore {
         return text == null ? null : new Passage(rs.getString(col), rs.getInt(col + 1), rs.getInt(col + 2), text, rs.getString(col + 4));
     }
 
+    /**
+     * One run in full. The JSON columns are parsed values ({@code Object}): {@code options}, {@code chunkResults}, {@code rawOutput},
+     * {@code rejectedItems}, {@code ambiguousDecisions} and {@code candidates} (null on runs written before V15). Nullable:
+     * model, modelDigest, quantization, runtimeVersion, token and timing counters, error, derivedFromRunId, candidates.
+     */
+    public record RunDetail(long id, long documentId, int attempt, String status, String origin, Long derivedFromRunId, String model,
+                            String modelDigest, String quantization, String runtimeVersion, String promptVersion, String promptSha256,
+                            String schemaVersion, String validatorVersion, String inputSha256, int chunks, Integer promptTokens,
+                            Integer outputTokens, Long loadMs, Long promptMs, Long evalMs, Long totalMs, OffsetDateTime startedAt,
+                            OffsetDateTime finishedAt, String error, Object options, Object chunkResults, Object rawOutput,
+                            Object rejectedItems, Object ambiguousDecisions, Object candidates) {}
+
     /** One run in full (chunk results, raw output and rejections included), if its document is readable. */
-    public Optional<Map<String, Object>> run(long runId) {
+    public Optional<RunDetail> run(long runId) {
         return db.sql("""
-            select r.* from extraction_run r join research_document d on d.id = r.document_id where r.id = ?""")
-            .param(runId).query().listOfRows().stream().findFirst().map(row -> {
-                Map<String, Object> out = new LinkedHashMap<>(row);
-                for (String k : List.of("options", "chunk_results", "raw_output", "rejected_items", "ambiguous_decisions")) {
-                    Object v = out.get(k);
-                    if (v != null) out.put(k, read(v.toString()));
-                }
-                return out;
-            });
+            select r.id, r.document_id, r.attempt, r.status, r.origin, r.derived_from_run_id, r.model, r.model_digest, r.quantization,
+                   r.runtime_version, r.prompt_version, r.prompt_sha256, r.schema_version, r.validator_version, r.input_sha256, r.chunks,
+                   r.prompt_tokens, r.output_tokens, r.load_ms, r.prompt_ms, r.eval_ms, r.total_ms, r.started_at, r.finished_at, r.error,
+                   r.options::text, r.chunk_results::text, r.raw_output::text, r.rejected_items::text, r.ambiguous_decisions::text,
+                   r.candidates::text
+            from extraction_run r join research_document d on d.id = r.document_id where r.id = ?""")
+            .param(runId).query((rs, i) -> new RunDetail(rs.getLong(1), rs.getLong(2), rs.getInt(3), rs.getString(4), rs.getString(5),
+                (Long) rs.getObject(6), rs.getString(7), rs.getString(8), rs.getString(9), rs.getString(10), rs.getString(11),
+                rs.getString(12), rs.getString(13), rs.getString(14), rs.getString(15), rs.getInt(16), (Integer) rs.getObject(17),
+                (Integer) rs.getObject(18), (Long) rs.getObject(19), (Long) rs.getObject(20), (Long) rs.getObject(21),
+                (Long) rs.getObject(22), rs.getObject(23, OffsetDateTime.class), rs.getObject(24, OffsetDateTime.class),
+                rs.getString(25), json(rs.getString(26)), json(rs.getString(27)), json(rs.getString(28)), json(rs.getString(29)),
+                json(rs.getString(30)), json(rs.getString(31)))).optional();
     }
 
-    public record Status(long due, Map<String, Long> states, long runs, long rejectedItems, long acceptedClaims, Map<String, Long> runStatuses) {}
+    private Object json(String s) {
+        return s == null ? null : read(s);
+    }
+
+    /**
+     * Active runs whose rules differ from the current ones. {@code byValidator}: validator, evidence or relevance rules changed (can be
+     * re-validated without a model). {@code byPromptOrSchema}: the model was asked something else (needs a new extraction, never
+     * automatic). {@code revalidatable}: stale by validator, status OK, with the stored model answers.
+     */
+    public record Stale(long activeRuns, long byValidator, long byPromptOrSchema, long revalidatable) {}
+
+    public record Status(long due, Map<String, Long> states, long runs, long rejectedItems, long acceptedClaims, Map<String, Long> runStatuses,
+                         Stale stale) {}
 
     public Status status(int analysisVersion, Instant now) {
         Map<String, Long> runStatuses = new TreeMap<>();
@@ -363,8 +431,139 @@ public class ExtractionStore {
                 .query(Long.class).single(),
             db.sql("select count(*) from claim c join research_document d on d.id = c.document_id and d.active_run_id = c.run_id")
                 .query(Long.class).single(),
-            runStatuses);
+            runStatuses, stale());
     }
+
+    /** Staleness of the active runs against the current validator fingerprint, prompt and schema. */
+    public Stale stale() {
+        String fp = ExtractionValidator.fingerprint();
+        return db.sql("""
+            select count(*),
+                   count(*) filter (where r.validator_version <> :fp),
+                   count(*) filter (where r.prompt_sha256 <> :sha or r.schema_version <> :schema),
+                   count(*) filter (where r.validator_version <> :fp and r.status = 'OK' and r.raw_output is not null and r.candidates is not null)
+            from research_document d join extraction_run r on r.id = d.active_run_id""")
+            .param("fp", fp).param("sha", ExtractionPrompt.SHA256).param("schema", ExtractionPrompt.SCHEMA_VERSION)
+            .query((rs, i) -> new Stale(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4))).single();
+    }
+
+    // ------------------------------------------------------------------ re-validation (docs/M3.3B_REEXTRACTION.md)
+
+    /** A document's active run with what re-validating it needs: the model's stored answers and how they were produced. */
+    public record SourceRun(long runId, long documentId, int attempt, String status, String origin, String validatorVersion, String model,
+                            String modelDigest, String quantization, String runtimeVersion, String promptVersion, String promptSha256,
+                            String schemaVersion, Map<String, Object> options, String inputSha256, int chunks,
+                            List<ChunkResult> chunkResults, List<Object> rawOutput, List<Candidate> candidates) {}
+
+    /** A stored run whose JSON columns cannot be read back. Not a database failure: the caller can refuse that one document. */
+    public static final class UnreadableRunException extends RuntimeException {
+        UnreadableRunException(long runId, Throwable cause) {
+            super("run " + runId + " has unreadable stored JSON", cause);
+        }
+    }
+
+    /** @throws UnreadableRunException if the run's stored JSON cannot be read (raised outside the row mapper, which would wrap it) */
+    @SuppressWarnings("unchecked")
+    public Optional<SourceRun> activeRun(long documentId) {
+        Optional<Object[]> row = db.sql("""
+            select r.id, r.document_id, r.attempt, r.status, r.origin, r.validator_version, r.model, r.model_digest, r.quantization,
+                   r.runtime_version, r.prompt_version, r.prompt_sha256, r.schema_version, r.options::text, r.input_sha256, r.chunks,
+                   r.chunk_results::text, r.raw_output::text, r.candidates::text
+            from research_document d join extraction_run r on r.id = d.active_run_id where d.id = ?""").param(documentId)
+            .query((rs, i) -> {
+                Object[] v = new Object[19];
+                for (int c = 0; c < 19; c++) v[c] = rs.getObject(c + 1);
+                return v;
+            }).optional();
+        return row.map(v -> {
+            long id = ((Number) v[0]).longValue();
+            try {
+                List<ChunkResult> chunkResults = json.convertValue(json.readValue((String) v[16], List.class),
+                    new com.fasterxml.jackson.core.type.TypeReference<List<ChunkResult>>() {});
+                return new SourceRun(id, ((Number) v[1]).longValue(), ((Number) v[2]).intValue(), (String) v[3], (String) v[4], (String) v[5],
+                    (String) v[6], (String) v[7], (String) v[8], (String) v[9], (String) v[10], (String) v[11], (String) v[12],
+                    json.readValue((String) v[13], Map.class), (String) v[14], ((Number) v[15]).intValue(), chunkResults, rawAnswers((String) v[17]),
+                    v[18] == null ? null : json.convertValue(json.readValue((String) v[18], List.class),
+                        new com.fasterxml.jackson.core.type.TypeReference<List<Candidate>>() {}));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException | IllegalArgumentException e) {
+                throw new UnreadableRunException(id, e);
+            }
+        });
+    }
+
+    /**
+     * The model's answers exactly as stored: numbers keep their full precision (a plain read would round a long decimal to a
+     * double and so change the copy), and a textual element is an answer that was not valid JSON.
+     */
+    private List<Object> rawAnswers(String raw) throws com.fasterxml.jackson.core.JsonProcessingException {
+        if (raw == null) return null;
+        List<Object> out = new ArrayList<>();
+        json.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).readTree(raw).forEach(out::add);
+        return out;
+    }
+
+    /**
+     * Documents (after {@code afterId}, by id) whose active OK run has stored answers and was made under other validator,
+     * evidence or relevance rules. Keyset paging, so a caller can step past documents it cannot re-validate.
+     */
+    public List<Long> staleDocuments(long afterId, int limit) {
+        return db.sql("""
+            select d.id from research_document d join extraction_run r on r.id = d.active_run_id
+            where r.status = 'OK' and r.raw_output is not null and r.validator_version <> ? and d.id > ?
+            order by d.id limit ?""").params(ExtractionValidator.fingerprint(), afterId, limit).query(Long.class).list();
+    }
+
+    /**
+     * Locks the document's row and returns its active run (null if none). A re-validation takes this before writing and
+     * checks that the run it re-validated is still the active one, so two writers can never both derive from the same state.
+     */
+    public Long lockActiveRun(long documentId) {
+        List<Long> rows = db.sql("select coalesce(active_run_id, -1) from document where id = ? for update").param(documentId).query(Long.class).list();
+        return rows.isEmpty() || rows.get(0) < 0 ? null : rows.get(0);
+    }
+
+    /** The run and every run it was derived from, newest first, ending at a MODEL run. */
+    public List<Long> lineage(long runId) {
+        return db.sql("""
+            with recursive chain(id, derived_from_run_id, depth) as (
+                select id, derived_from_run_id, 0 from extraction_run where id = ?
+                union all
+                select r.id, r.derived_from_run_id, c.depth + 1 from extraction_run r join chain c on r.id = c.derived_from_run_id where c.depth < 1000)
+            select id from chain order by depth""").param(runId).query(Long.class).list();
+    }
+
+    /** A stored claim reduced to what identifies it: the same key a validator Claim has (type, wording, passage). */
+    public record StoredClaim(String text, String type, String field, int start, int end) {
+        public String key() {
+            return type + "|" + ExtractionValidator.normalizeWording(text) + "|" + field + "|" + start + "|" + end;
+        }
+    }
+
+    public List<StoredClaim> claimsOfRun(long runId) {
+        return db.sql("select text, claim_type, field, span_start, span_end from claim where run_id = ? order by ordinal").param(runId)
+            .query((rs, i) -> new StoredClaim(rs.getString(1), rs.getString(2), rs.getString(3), rs.getInt(4), rs.getInt(5))).list();
+    }
+
+    /** Sentiment rows of a run as "coin|tone|market|implication", sorted. */
+    public List<String> sentimentOfRun(long runId) {
+        return db.sql("select coin_id || '|' || article_tone || '|' || market_sentiment_reported || '|' || implication from document_sentiment "
+            + "where run_id = ? order by coin_id").param(runId).query(String.class).list();
+    }
+
+    /**
+     * A person's reversal of an AI coin decision belongs to the decision, and decisions are per run: when a run is
+     * re-validated, a reversed decision that the new run reproduces (same coin, same decision) stays reversed, with the
+     * original reason and a pointer to its source. Otherwise the reversal would silently vanish. Returns the number carried.
+     */
+    public int carryOverReversals(long fromRunId, long toRunId) {
+        return db.sql("""
+            update coin_confirmation n set reverted_at = o.reverted_at,
+                   reverted_reason = o.reverted_reason || ' (carried over from run ' || o.run_id || ')'
+            from coin_confirmation o
+            where o.run_id = :from and n.run_id = :to and n.coin_id = o.coin_id and n.decision = o.decision and o.reverted_at is not null
+              and n.reverted_at is null""").param("from", fromRunId).param("to", toRunId).update();
+    }
+
 
     private String write(Object o) {
         try {

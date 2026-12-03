@@ -33,8 +33,23 @@ public class JobRuns {
             .params(now(), itemsOk, itemsRejected, id).update();
     }
 
+    /** SUCCEEDED but not clean: {@code note} (error column) says what was partial. Existing {@link #succeed} leaves error null. */
+    public void succeedWithNote(long id, int itemsOk, int itemsRejected, String note) {
+        finish(id, "SUCCEEDED", itemsOk, itemsRejected, note);
+    }
+
+    /** FAILED after attempting items: keeps the counts next to the note. */
+    public void failWithNote(long id, int itemsOk, int itemsRejected, String note) {
+        finish(id, "FAILED", itemsOk, itemsRejected, note);
+    }
+
+    private void finish(long id, String status, int itemsOk, int itemsRejected, String note) {
+        db.sql("update job_run set finished_at = ?, status = ?, items_ok = ?, items_rejected = ?, error = ? where id = ?")
+            .params(now(), status, itemsOk, itemsRejected, note.length() > 2000 ? note.substring(0, 2000) : note, id).update();
+    }
+
     public void fail(long id, Throwable error) {
-        String message = error.getClass().getSimpleName() + ": " + error.getMessage();
+        String message = error.getClass().getSimpleName() + ": " + com.zenith.research.UrlRedaction.redactIn(String.valueOf(error.getMessage()));
         db.sql("update job_run set finished_at = ?, status = 'FAILED', error = ? where id = ?")
             .params(now(), message.length() > 2000 ? message.substring(0, 2000) : message, id).update();
     }
